@@ -610,6 +610,7 @@ fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut Test
     let mut scene = Scene::picture("book", cx);
     assert!(!scene.has("help-newest"), "it is at the end");
     let over = gpui::point(px(640.), px(400.));
+    scene.cx.simulate_mouse_move(over, None, Default::default());
     scene.cx.simulate_event(gpui::ScrollWheelEvent {
         position: over,
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(3000.))),

@@ -1,7 +1,6 @@
 use super::blocks::{Kind, fence};
 
-/// The text of a block that is still being written, as what it will be: what began is ended, and a mark whose meaning
-/// is not known yet is left out.
+/// A block that is still written, as what it will be: what began is ended, an unclear mark is left out.
 pub fn settled(kind: Kind, text: &str) -> String {
     let (before, last) = text.rsplit_once('\n').map_or(("", text), |(a, b)| (a, b));
     let only_marks = |line: &str| line.chars().all(|c| "-+*_=#>|`~: ".contains(c)) || is_number(line.trim());

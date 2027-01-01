@@ -302,6 +302,9 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
 | The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest. A click does the first thing with a column, its menu the others |
+| A text with Markdown, or one to be selected | `prose`: `blocks` cuts a text, `block` draws one of them, `open_block` the last one while it grows; `words` and `code` show exactly the text, `code` under a title with Copy and lines that scroll sideways |
+| An assistant, beside its name | `assistants::mark`: the card of its program, for a local model the one of what runs it |
+| sysman itself, or Ask, as who speaks or what a window is | `app_icon::Own`, in full colours |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open`. One made to be shared is `text_sheet::preview`: what it may still hold is said above it, names are hidden until that is turned off, and it is saved or copied only from there |
 | A picture from its bytes | `picture::Picture`: unpacked off the UI thread, and its memory goes with it |
 | A dialog with a title over something to read or a list | `sheet::titled`, its view as high as `sheet::room` says the window allows |
@@ -846,10 +849,23 @@ needs a sign-in, the command for that is there to copy, with "Try again".
   with keys or passwords. For Codex and Gemini it says instead that they can read
   such files without asking. With it stands the whole first message to read and change. Nothing starts before "Send
   to …", also not when it is started again.
-- *The talk* is one list of rows, `help/page.rs`: who says it and when, steps as
-  quiet lines that open, the answer as plain text whose links and marks are not
-  followed. It scrolls along only while the user is at its end. What a stop
-  brings back unsent stands in the field again.
+- *The talk* is one list of rows, `help/page.rs`. What the user writes stands in a
+  bubble on the right. What answers it has the full width and no bubble, below the
+  mark, the name and the time of who says it. Steps, answered cards and sysman's own
+  notes are quiet lines that share one card while they follow each other, closed
+  until asked for. Below a finished answer a button copies it as it was written.
+  What a stop brings back unsent stands in the field again.
+- *An answer* is drawn as the Markdown it is by `widgets/prose`, block by block, so that
+  only what is in sight is laid out and only the last block is read again as it grows.
+  It loads nothing: a picture is its text and its address, HTML is shown as text. Only
+  addresses with http or https open, on a click, and the pointer shows where they lead.
+  What the user, a program or a log wrote is never read as Markdown. All of it can be
+  selected, also over several turns, as far as they are drawn.
+- *While it is written* text comes in at a steady pace, `help/flow.rs`, at most half a
+  second behind; with less motion, at a stop and at the end all of it is there at once.
+  What is begun, such as bold text or a block of code, is drawn as what it will be. The
+  page goes along only while the user is at its end; else "Newest" leads there. Nothing
+  is drawn again once all is shown.
 - *Files and screenshots* can be added to any question. sysman answers only the
   words; the files wait at the field and are in the first message once the user
   continues with an assistant. With none ready, the first click on the clip says

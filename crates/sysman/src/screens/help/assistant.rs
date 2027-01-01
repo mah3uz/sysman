@@ -1111,7 +1111,11 @@ impl Assistant {
         self.choices = self.found.clone();
         self.gather(cx);
         let of = if scene.contains("before") { "talk" } else { scene };
-        self.start = Box::new(move |_, first, files, _| Ok(made_up::talk(of, first, &files)));
+        self.start = Box::new(move |choice, first, files, _| {
+            let mut talk = made_up::talk(of, first, &files);
+            talk.name = choice.name.to_owned();
+            Ok(talk)
+        });
         self.portal = Arc::new(NoDesktop(true));
         self.camera = Some(true);
         if made_up::SCENES.contains(&scene) {

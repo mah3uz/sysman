@@ -22,9 +22,9 @@ use gpui_kit_assets::IconName;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::callout::tinted;
+use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::facts_card;
 use crate::ui::widgets::text::{caption_said, said};
-use crate::ui::widgets::{hairline_bottom, hairline_top};
 pub use blocks::{Alert, Block, Kind, blocks, grown, pieces};
 
 /// Between two parts of one text.
@@ -208,7 +208,11 @@ fn part(id: impl Into<ElementId>, kind: Kind, open: Option<Kind>, text: String) 
             .mb(gpui::rems(-1.))
             .child(markdown(open, &text, window, cx))
             .into_any_element(),
-        Kind::Rule => hairline_top(div().my(rem_px(6.)), theme(cx)).into_any_element(),
+        Kind::Rule => {
+            let t = theme(cx);
+            let line = div().my(rem_px(8.)).h(px(1.)).bg(t.control_border);
+            line.into_any_element()
+        }
         _ => markdown(open, &text, window, cx),
     })
 }

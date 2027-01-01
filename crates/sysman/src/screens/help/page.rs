@@ -142,7 +142,8 @@ impl Page {
 
     /// There is something newer than what is in sight, and the page does not go there by itself.
     pub fn is_behind(&self) -> bool {
-        self.talks && !self.list.is_following_tail() && self.list.is_scrolled_to_end() == Some(false)
+        let more = self.list.max_offset_for_scrollbar().y > px(0.) && self.list.is_scrolled_to_end() != Some(true);
+        self.talks && !self.list.is_following_tail() && more
     }
 
     pub fn to_newest(&self) {
@@ -253,7 +254,9 @@ impl Help {
                 }
                 let of = Text::Said(i, n);
                 if !by_assistant {
-                    answer.take().map(|text| row(Row::Copy(text), None));
+                    if let Some(text) = answer.take() {
+                        row(Row::Copy(text), None);
+                    }
                     row(Row::Said(i, n, 0), None);
                     continue;
                 }
@@ -263,7 +266,9 @@ impl Help {
                     answer = Some(of);
                 }
             }
-            answer.map(|text| row(Row::Copy(text), None));
+            if let Some(text) = answer {
+                row(Row::Copy(text), None);
+            }
             if cut == Some(i + 1) {
                 row(Row::Cut, None);
             }
@@ -299,7 +304,9 @@ impl Help {
                     Body::Card(card) if card.state != CardState::Open => row(Row::Step(item.key), who),
                     _ => {
                         if is_question {
-                            answer.take().map(|text| row(Row::Copy(text), None));
+                            if let Some(text) = answer.take() {
+                                row(Row::Copy(text), None);
+                            }
                         }
                         row(
                             if is_question {
@@ -314,7 +321,9 @@ impl Help {
                 spoke = !is_question && (spoke || !neither);
             }
             if !talking.working() {
-                answer.map(|text| row(Row::Copy(text), None));
+                if let Some(text) = answer {
+                    row(Row::Copy(text), None);
+                }
             }
             if talking.ending().is_some() {
                 row(Row::Ending, None);
