@@ -9,6 +9,7 @@ use crate::data::open_files::start_time;
 use crate::request::Text;
 use crate::ui::shell::Tab;
 use crate::ui::views::View;
+use crate::ui::widgets::range::Period;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Link {
@@ -37,6 +38,11 @@ pub enum Subject {
     LogQuery(String),
     Remote(IpAddr),
     Port(u16),
+    /// What was recorded of the network over a time.
+    Talked {
+        who: Talked,
+        over: Period,
+    },
     /// A process as a log entry names it: by its pid, without its start time.
     Logged {
         comm: String,
@@ -75,6 +81,20 @@ pub enum Subject {
     Output(String),
     /// One that is kept, by its id.
     Case(String),
+}
+
+/// Whose part of the recorded connections is meant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Talked {
+    /// With its `conn_history::app_id`, as two users may run one of the same name.
+    Program {
+        name: String,
+        app: u64,
+    },
+    /// Of the network the other side is in.
+    Owner(String),
+    Address(IpAddr),
+    Anyone,
 }
 
 impl Link {
@@ -192,6 +212,20 @@ pub fn app_connections(comm: &str, instance: (u32, u64)) -> (Tab, Link) {
     let comm = comm.to_owned();
     let instance = Some(instance);
     (Tab::Network, Subject::Process { comm, instance }.into())
+}
+
+pub fn talked(who: Talked, over: Period) -> (Tab, View, Link) {
+    let range = match over {
+        Period::Exact(from, to) => Some((from, to)),
+        Period::Last(_) => None,
+    };
+    let subject = Some(Subject::Talked { who, over });
+    let link = Link {
+        range,
+        subject,
+        ..Link::default()
+    };
+    (Tab::Network, View::Connections, link)
 }
 
 #[cfg(test)]

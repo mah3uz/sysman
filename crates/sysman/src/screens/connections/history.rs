@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,18 +18,15 @@ use schema::connections::Direction;
 
 use super::inspector::LABEL;
 use super::model::{Controls, Key, Named, Row, Sum, direction_label};
+use super::records::{self, Recording, offset, recording};
 use super::table::{Talking, plural, round_trip, when};
 use super::{Connections, Show};
 use crate::charts::format::{bytes, thousands};
 use crate::data::conn_history::{self, Before, Chart, Contacts, Flow, HOUR, Owner, Past, Period, Problem, Stop, Sums};
-#[cfg(not(test))]
-use crate::data::history::db_path;
 use crate::data::logs::user_name;
 use crate::data::why::unescape;
 use crate::screens::logs::model::ticks;
-use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::button::button;
 use crate::ui::widgets::chip::{chip, words};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{fact, facts_card, state_line};
@@ -39,7 +35,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::range::{self, Range, Scope, go_live, pick, picked, range_picker, shortest};
 use crate::ui::widgets::segmented::segmented;
-use crate::ui::widgets::state::{RESTART, State, banner, command, needs_newer, reading, spinner, state};
+use crate::ui::widgets::state::{State, banner, reading, spinner, state};
 use crate::ui::widgets::table::Held;
 use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::text::caption;
@@ -85,6 +81,14 @@ impl When {
         }
     }
 
+    /// What shows this time; the part of the shortest one where it is shorter than that.
+    pub(super) fn over(time: range::Period) -> (Self, Option<Period>) {
+        let when = Self::Last(Range::H1).following(Some(time));
+        let short = time.live() && time.span_s() < HOUR;
+        let part = short.then(|| conn_history::bars(time.bounds(range::now_s() as f64), 0).1);
+        (when, part)
+    }
+
     #[cfg(debug_assertions)]
     pub fn named(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|(_, l)| *l == label).map(|(when, _)| when)
@@ -100,12 +104,6 @@ impl When {
             _ => "",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Recording {
-    on: bool,
-    days: u32,
 }
 
 /// What of a reading is shown beside the rows, which the table holds.
@@ -153,10 +151,6 @@ impl History {
     }
 }
 
-fn offset() -> i64 {
-    TimeZone::system().to_offset(Timestamp::now()).seconds().into()
-}
-
 fn rows(flows: &[Flow], owners: &HashMap<i64, Owner>, users: &RefCell<HashMap<u32, Option<String>>>) -> Vec<Row> {
     flows.iter().map(|f| row(f, owners, users)).collect()
 }
@@ -168,19 +162,6 @@ fn row(flow: &Flow, owners: &HashMap<i64, Owner>, users: &RefCell<HashMap<u32, O
         known.entry(uid).or_insert_with(|| user_name(uid)).clone()
     });
     Row::past(flow, &of, user)
-}
-
-fn recording() -> Recording {
-    if cfg!(test) {
-        return Recording { on: true, days: 7 };
-    }
-    // a file the collector refuses is told of in Settings; it then runs as it was
-    let c = sysman_config::Config::load(&sysman_config::config_path())
-        .map_or_else(|_| sysman_config::Connections::default(), |c| c.connections.clone());
-    Recording {
-        on: c.enabled,
-        days: c.days,
-    }
 }
 
 fn period_text((from, to): Period) -> String {
@@ -223,13 +204,6 @@ impl Connections {
         } else {
             &mut self.past
         }
-    }
-
-    fn history_path() -> PathBuf {
-        #[cfg(test)]
-        return super::tests::RECORDED.with_borrow(Clone::clone);
-        #[cfg(not(test))]
-        db_path()
     }
 
     pub(super) fn set_when(&mut self, when: When, cx: &mut Context<Self>) {
@@ -311,7 +285,7 @@ impl Connections {
         let (when, window) = (self.history.when, self.history.window);
         let drawn = self.history.chart().filter(|_| !whole).map(|c| (c.bar_s, c.period));
         let fits = self.history.cut.then(|| self.past.read(cx).model.filter());
-        let path = Self::history_path();
+        let path = records::path();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
             let read = cx.background_executor().spawn(async move {
@@ -391,7 +365,7 @@ impl Connections {
         (self.history.contacts, self.history.marks) = Default::default();
         let stop = Stop::default();
         let told = stop.told();
-        let path = Self::history_path();
+        let path = records::path();
         let task = cx.spawn(async move |this, cx| {
             let read = cx.background_executor().spawn(async move {
                 let contacts = conn_history::contacts(&path, &whole, &told)?;
@@ -676,22 +650,7 @@ impl Connections {
         let Some(shown) = &self.history.shown else {
             return Vec::new();
         };
-        let off = (!shown.recording.on && shown.oldest.is_some()).then(|| {
-            banner(
-                IconName::Info,
-                "Connections are not recorded any more: this is off in Settings. What was recorded before is shown \
-                 until it expires.",
-                cx,
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("connections-off")
-                    .ghost()
-                    .xsmall()
-                    .label("Settings…")
-                    .on_click(|_, _, cx| settings::open_connections(cx)),
-            )
-        });
+        let off = (!shown.recording.on && shown.oldest.is_some()).then(|| records::stopped(cx));
         let capped = (shown.matched > conn_history::MOST_FLOWS).then(|| {
             let text = format!(
                 "Listing the {} that moved most of {}. A filter looks through all of them; first contacts are known only of those listed.",
@@ -705,20 +664,8 @@ impl Connections {
 
     /// What stands in place of the list, unless it has rows.
     pub(super) fn past_state(&self, cx: &App) -> Option<Div> {
-        let unavailable = |title: &'static str, detail: String| state(State::Unavailable, title, detail, cx);
         let shown = match (&self.history.problem, &self.history.shown) {
-            (Some(Problem::NoHistory), _) => {
-                let detail = "sysmand records connections while it runs, and has not written anything yet.";
-                return Some(unavailable("There are no records yet", detail.into()));
-            }
-            (Some(Problem::TooOld), _) => {
-                let restart = div().flex().flex_row().items_center().children(command(RESTART, cx));
-                let title = "The running collector is older than this app";
-                return Some(unavailable(title, needs_newer("Past connections")).child(restart));
-            }
-            (Some(Problem::Failed(why)), _) => {
-                return Some(state(State::Failed, "The records could not be read", why.clone(), cx));
-            }
+            (Some(problem), _) => return Some(records::problem(problem, cx)),
             (_, None) => return Some(reading("Reading past connections…", cx)),
             (_, Some(shown)) => shown,
         };
@@ -727,31 +674,13 @@ impl Connections {
             return None;
         }
         Some(match shown.oldest {
-            None if !shown.recording.on => {
-                let detail = "Turned on, sysmand records which addresses each program connected to, when, and how much \
-                              it sent and received. It stays on this machine.";
-                unavailable("Connection history is off", detail.into()).child(
-                    button("connections-turn-on", "Turn on in Settings…", cx)
-                        .on_click(|_, _, cx| settings::open_connections(cx)),
-                )
-            }
-            None => state(
-                State::Nothing,
-                "Nothing is on record yet",
-                "sysmand records connections by the minute while it runs. Those within this machine are left out.",
-                cx,
-            ),
+            None => records::empty(shown.recording, cx),
             Some(oldest) if shown.sums.count == 0 => {
                 let title = match self.history.window {
                     Some(window) => format!("No connections in {}", period_text(window)),
                     None => format!("No connections {}", self.history.when.label()),
                 };
-                let detail = format!(
-                    "The records begin {}. This machine may have been off or asleep, or without a network. \
-                     Connections within it are not recorded.",
-                    when(oldest)
-                );
-                state(State::Nothing, title.trim().to_owned(), detail, cx)
+                records::none_then(title.trim().to_owned(), oldest, cx)
             }
             Some(_) => {
                 let looked = format!(

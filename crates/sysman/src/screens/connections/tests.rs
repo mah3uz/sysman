@@ -1,6 +1,7 @@
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::model::tests::{connection, reading};
+use super::records::RECORDED;
 use super::*;
 use crate::data::conn_history::tests::Recorded;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
@@ -9,10 +10,6 @@ use crate::ui::widgets::met;
 use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
 use crate::ui::widgets::table::{self, Col as _};
 use crate::ui::widgets::timeline::Brushed;
-
-thread_local! {
-    pub static RECORDED: std::cell::RefCell<std::path::PathBuf> = Default::default();
-}
 
 fn go(tab: Tab, view: View, link: Link, cx: &mut VisualTestContext) {
     cx.update(|_, cx| navigate(tab, view, link, cx));
@@ -268,6 +265,46 @@ fn a_range_from_another_screen_is_what_looking_back_shows_and_now_stays_live(cx:
     assert_eq!(remotes(&s, cx), ["192.0.2.7"], "only what talked then");
     s.update(cx, |this, cx| this.set_when(When::Now, cx));
     cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
+}
+
+#[gpui::test]
+fn a_click_on_the_network_page_shows_the_same_time_of_that_program_or_address(cx: &mut TestAppContext) {
+    let (_db, now) = recorded();
+    let (shell, cx) = test_window(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(3000.)));
+    let opened = |over, row: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| pick(Scope::Network, over, cx));
+        go(Tab::Network, View::Main, Link::default(), cx);
+        let found = met(cx);
+        let at = found.iter().find(|e| e.label().is_some_and(|l| l.starts_with(row)));
+        let at = at.unwrap_or_else(|| panic!("no {row}")).bounds().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        wait(cx);
+        let s = screen(&shell, cx);
+        let kept = s.read_with(cx, |this, cx| this.keep(cx));
+        (kept, remotes(&s, cx))
+    };
+    let (kept, shown) = opened(Period::Last(Range::H24), "fox,", cx);
+    assert_eq!((kept.when, kept.window), (When::Last(Range::H24), None));
+    assert!(matches!(kept.selected, Some(Key::App(_))));
+    assert_eq!(shown, ["192.0.2.1", "192.0.2.7"]);
+    let (kept, shown) = opened(Period::Last(Range::H24), "192.0.2.7,", cx);
+    assert_eq!(
+        (kept.when, shown),
+        (When::Last(Range::H24), vec!["192.0.2.7".to_owned()])
+    );
+
+    let (kept, _) = opened(Period::Last(Range::M5), "fox,", cx);
+    assert_eq!(kept.when, When::Last(Range::H1), "the shortest it has");
+    let (from, to) = kept.window.expect("the five minutes are marked in it");
+    assert!(from <= now - 200 && to - from <= 360, "{from} to {to}");
+
+    let earlier = Period::Exact(now - 8000, now - 7000);
+    let (kept, shown) = opened(earlier, "fox,", cx);
+    assert_eq!(
+        (kept.when, shown),
+        (When::Exact(now - 8000, now - 7000), vec!["192.0.2.7".to_owned()])
+    );
 }
 
 #[test]

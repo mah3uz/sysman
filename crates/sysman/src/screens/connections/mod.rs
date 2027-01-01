@@ -1,6 +1,7 @@
 mod history;
 mod inspector;
 mod model;
+pub mod records;
 mod table;
 
 use std::cell::RefCell;
@@ -29,7 +30,7 @@ use self::model::{Controls, Id, Key, Phase, PortControls, PortKey, Query, Reach,
 use self::table::{Col, Listening, PortCol, Talking, plural};
 use crate::charts::format::{Unit, thousands};
 use crate::charts::trend::{ChartState, clock};
-use crate::data::asn::{self, Owners};
+use crate::data::asn::Owners;
 use crate::data::conn_history::Period;
 use crate::data::connections::{Client, Problem, Reading};
 use crate::data::desktop::IconIndex;
@@ -37,7 +38,7 @@ use crate::data::live::socket_path;
 use crate::data::why::Why;
 use crate::screens::processes::Icons;
 use crate::ui::actions::{CopyRow, ToggleDetails};
-use crate::ui::context::{Link, Subject};
+use crate::ui::context::{Link, Subject, Talked};
 use crate::ui::places::{self, Keep};
 use crate::ui::settings;
 use crate::ui::shell::{Tab, paused, refresh_interval};
@@ -117,7 +118,8 @@ impl Kept {
     }
 
     /// A link drops the old filters, which could hide what it points at.
-    fn at(self, link: &Link) -> Self {
+    fn at(self, link: &Link, shared: Option<range::Period>) -> Self {
+        let (mut selected, mut over) = (None, None);
         let mut controls = Controls::default();
         let quoted = |field: &str, text: &str| format!("{field}:\"{}\"", text.replace('"', ""));
         let text = match &link.subject {
@@ -132,9 +134,26 @@ impl Kept {
                 String::new()
             }
             Some(Subject::Port(port)) => format!("port:{port}"),
+            Some(Subject::Talked { who, over: time }) => {
+                over = Some(*time);
+                match who {
+                    Talked::Program { name, app } => {
+                        selected = Some(Key::App(*app));
+                        quoted("app", name)
+                    }
+                    Talked::Owner(name) => quoted("owner", name),
+                    Talked::Address(address) => quoted("address", &address.to_string()),
+                    Talked::Anyone => String::new(),
+                }
+            }
             _ => return self,
         };
+        let (when, window) = over.map(When::over).unwrap_or_default();
         Self {
+            when,
+            window,
+            selected,
+            seen: over.and(shared),
             show: match link.subject {
                 Some(Subject::Port(_)) => Show::Listening,
                 _ => Show::default(),
@@ -216,7 +235,7 @@ impl Connections {
     pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         let shared = picked(Scope::Connections, cx);
         #[allow(unused_mut)]
-        let mut kept = kept.unwrap_or_default().at(link).following(shared);
+        let mut kept = kept.unwrap_or_default().at(link, shared).following(shared);
         #[cfg(debug_assertions)]
         {
             let var = |name: &str| std::env::var(format!("SYSMAN_DEV_CONNECTIONS_{name}")).ok();
@@ -295,12 +314,7 @@ impl Connections {
     }
 
     fn load_owners(&mut self, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async {
-            let path = asn::find()?;
-            let table = Owners::load(&path);
-            // Settings, which chose the file, says what is wrong with it
-            table.ok().map(Arc::new)
-        });
+        let task = cx.background_executor().spawn(async { Owners::found() });
         self._owners = cx.spawn(async move |this, cx| {
             let owners = task.await;
             this.update(cx, |this, cx| {

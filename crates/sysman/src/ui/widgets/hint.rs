@@ -12,6 +12,18 @@ pub fn helper_hint<I: Into<ElementId>, T: Into<SharedString>>(
     text: T,
     cx: &App,
 ) -> impl IntoElement + use<I, T> {
+    hint(id, IconName::Lock, text, "Enable…", settings::open_helper, cx)
+}
+
+/// One line saying what is missing, and a button that leads to where it can be had.
+pub fn hint<I: Into<ElementId>, T: Into<SharedString>>(
+    id: I,
+    icon: IconName,
+    text: T,
+    label: &'static str,
+    open: fn(&mut App),
+    cx: &App,
+) -> impl IntoElement + use<I, T> {
     let t = theme(cx);
     div()
         .flex()
@@ -20,18 +32,13 @@ pub fn helper_hint<I: Into<ElementId>, T: Into<SharedString>>(
         .gap(rem_px(7.))
         .text_size(t.caption)
         .text_color(t.text_secondary)
-        .child(
-            Icon::new(IconName::Lock)
-                .xsmall()
-                .text_color(t.text_tertiary)
-                .flex_shrink_0(),
-        )
+        .child(Icon::new(icon).xsmall().text_color(t.text_tertiary).flex_shrink_0())
         .child(div().flex_1().min_w_0().child(text.into()))
         .child(
             Button::new(id)
                 .ghost()
                 .xsmall()
-                .label("Enable…")
-                .on_click(|_, _, cx| settings::open_helper(cx)),
+                .label(label)
+                .on_click(move |_, _, cx| open(cx)),
         )
 }
