@@ -92,6 +92,9 @@ pub fn fit(window: f32, scale: f32, left: Option<Pane>, right: Option<Pane>) -> 
 pub fn place(left: Option<&Entity<Sidebar>>, right: Option<&Entity<Sidebar>>, window: &Window, cx: &mut App) -> Pixels {
     let whole = f32::from(window.viewport_size().width);
     let scale = window.rem_size() / px(16.);
+    for side in [left, right].into_iter().flatten() {
+        side.update(cx, |s, _| s.scale_to(scale));
+    }
     let pane = |s: Option<&Entity<Sidebar>>, cx: &App| s.map(|s| s.read(cx).pane());
     let (l, r) = (pane(left, cx), pane(right, cx));
     let places = fit(whole, scale, l, r);
@@ -359,6 +362,23 @@ mod tests {
         l.update(cx, |s, cx| s.set_collapsed(true, cx));
         assert!(!at(860., cx).0);
         assert!(!at(1280., cx).0, "room is no reason to undo what the user did");
+    }
+
+    #[gpui::test]
+    fn panels_grow_with_the_text_and_shrink_back_to_what_was_chosen(cx: &mut TestAppContext) {
+        let cx = open_in(cx);
+        let l = cx.new(|_| Sidebar::new("test.left", Side::Left, Widths::new(200., 180., 420.)));
+        cx.simulate_resize(size(px(1900.), px(900.)));
+        let mut at = |rem: f32| {
+            cx.update(|window, cx| {
+                window.set_rem_size(px(rem));
+                place(Some(&l), None, window, cx);
+                l.read(cx).width()
+            })
+        };
+        assert_eq!(at(16.), px(200.));
+        assert_eq!(at(20.), px(250.), "its words are a quarter longer");
+        assert_eq!(at(16.), px(200.));
     }
 
     #[gpui::test]

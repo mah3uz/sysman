@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::prefs::prefs;
 
-/// Every text size of the app, by what the text is for, at [`TextSize::Regular`]. They are changed here and nowhere else:
-/// the other text sizes grow from them, and so do the rows, labels and gutters that are written as a share of one.
+/// Every text size of the app, changed only here: the other text sizes and all that holds text follow from these.
 pub mod sizes {
     pub const FIGURE: f32 = 34.;
     pub const LARGE: f32 = 22.;

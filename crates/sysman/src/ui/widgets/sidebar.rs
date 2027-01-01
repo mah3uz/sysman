@@ -64,7 +64,9 @@ pub struct Sidebar {
     key: &'static str,
     side: Side,
     widths: Widths,
+    /// As it is at the default text size, and kept so.
     width: f32,
+    scale: f32,
     collapsed: bool,
     /// The width shown when the running collapse or expand began.
     from: Option<(f32, Instant)>,
@@ -136,6 +138,7 @@ impl Sidebar {
             on_demand: false,
             under: false,
             place: None,
+            scale: 1.,
             laid: width,
             limit: f32::INFINITY,
             lifted: None,
@@ -217,10 +220,14 @@ impl Sidebar {
         !self.collapsed && self.place == Some(Place::Under)
     }
 
+    pub fn scale_to(&mut self, scale: f32) {
+        self.scale = scale;
+    }
+
     pub fn pane(&self) -> Pane {
         Pane {
-            width: self.width,
-            min: self.widths.min,
+            width: self.width * self.scale,
+            min: self.widths.min * self.scale,
             folded: self.folded(),
             open: !self.collapsed,
             on_demand: self.on_demand,
@@ -241,7 +248,7 @@ impl Sidebar {
                 self.limit = if matches!(place, Place::Over(_)) { window } else { limit };
             }
             Place::Folded => {
-                self.laid = self.width.min(window - STRIP).max(0.);
+                self.laid = (self.width * self.scale).min(window - STRIP).max(0.);
                 self.limit = window - STRIP;
             }
             Place::Under => {}
@@ -286,9 +293,9 @@ impl Sidebar {
     }
 
     fn resize(&mut self, width: f32, cx: &mut Context<Self>) {
-        let width = self.widths.clamp(self.widths.clamp(width).min(self.limit));
+        let width = self.widths.clamp(width.min(self.limit) / self.scale);
         if width != self.width {
-            (self.width, self.laid) = (width, width);
+            (self.width, self.laid) = (width, width * self.scale);
             self.from = None;
             cx.notify();
         }

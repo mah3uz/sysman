@@ -23,6 +23,7 @@ const COLUMNS_HEIGHT: f32 = 76.;
 const COLUMN_MARK: f32 = 8.;
 const DOT: f32 = 4.;
 pub const COLUMN_MAX: f32 = 28.;
+const TICK: f32 = 6. * AXIS;
 pub const LANE: f32 = line(BODY) + 1.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
 const REACH: f32 = 6.;
@@ -453,9 +454,12 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
                 .absolute()
                 .left(relative(f))
                 .top_0()
-                .ml(rem_px(-32.))
-                .w(rem_px(64.))
-                .text_center()
+                .w(rem_px(TICK))
+                // the last one would reach past the edge
+                .map(|d| match f < 1. {
+                    true => d.ml(rem_px(-TICK / 2.)).text_center(),
+                    false => d.ml(rem_px(-TICK)).text_right(),
+                })
                 .text_size(t.axis)
                 .text_color(t.text_tertiary)
                 .font_features(t.numbers.clone())

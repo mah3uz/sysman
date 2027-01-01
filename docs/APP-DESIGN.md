@@ -211,9 +211,14 @@ Metric colours: CPU green with 60/85 bands, memory pressure orange, app memory
 blue, cache teal, kernel purple, swap indigo, download green, upload red, disk
 read blue, write orange, CPU temperature orange, GPU temperature red.
 
-Typography: the system sans-serif, tabular digits for every number. Sizes are
-theme values, at the text size "Regular"; Bold and Bigger grow from them. Nothing
-is smaller than 11.
+Typography: the system sans-serif, tabular digits for every number. The text
+sizes are changed only in `sizes` in `ui/theme.rs`, and a test refuses a size
+written anywhere else. They are those of the text size "Regular"; Bold (1.08) and
+Bigger (1.15) multiply all of them by one factor. Nothing is smaller than 11.
+What holds text is written as a share of its size: a label column as `7. * BODY`, a
+row or a close line with `line(BODY)`, which is 1.3 times the size. So rows,
+gutters, sidebars, charts and table columns follow both the list and the setting.
+What is painted has no rems and takes `Theme::scaled`.
 
 | What it is | Theme value | Size |
 |---|---|---|
@@ -222,7 +227,7 @@ is smaller than 11.
 | Page title | `page_title` | 17 semibold |
 | Card value | `card_value` | 17 semibold |
 | Panel title | `panel_title` | 15 semibold |
-| Table row | the library's own | 14 |
+| Table row | `table` | 14 |
 | Row of facts, sidebar item, side panel value, legend | `body` | 13 |
 | Explanation, note, second line under a name | `caption` | 12, secondary |
 | Count, badge | `small_caption` | 11, secondary |
