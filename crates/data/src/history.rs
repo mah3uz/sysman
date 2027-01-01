@@ -242,8 +242,8 @@ impl History {
         self.stepped(id, tier, (from, to, width(tier, from, to, buckets)))
     }
 
-    /// What a rate per second adds up to over `[from, to)`; `None` when none of it was recorded.
-    pub fn amount(&self, path: &str, from: i64, to: i64) -> Result<Option<f64>> {
+    /// What a rate per second adds up to over `[from, to)`, after the time of its first reading there.
+    pub fn amount(&self, path: &str, from: i64, to: i64) -> Result<Option<(i64, f64)>> {
         let Some(id) = self.series_id(path)? else {
             return Ok(None);
         };
@@ -251,7 +251,9 @@ impl History {
         // wider steps would stretch a short busy time over hours when the computer was off
         let step = tier.resolution_s().max(60);
         let rates = self.stepped(id, tier, (from, to, step))?;
-        Ok((!rates.is_empty()).then(|| net::amount(&rates, step, to as f64)))
+        Ok(rates
+            .first()
+            .map(|first| (first.t, net::amount(&rates, step, to as f64))))
     }
 
     fn series_id(&self, path: &str) -> Result<Option<i64>> {
@@ -870,7 +872,7 @@ mod tests {
         }
         let history = history(&dir);
         let amount = |path, from, to| history.amount(path, from, to).unwrap();
-        assert_eq!(amount("/cpu/total_pct", 0, DAY), Some(1800.));
+        assert_eq!(amount("/cpu/total_pct", 0, DAY), Some((0, 1800.)));
         assert_eq!(amount("/cpu/total_pct", DAY, 2 * DAY), None, "not known is not zero");
         assert_eq!(amount("/net/interfaces/eth0/rx_bps", 0, DAY), None);
     }

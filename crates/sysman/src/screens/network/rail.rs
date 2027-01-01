@@ -187,23 +187,27 @@ fn midnight(now: i64, tz: &TimeZone) -> i64 {
 fn used(history: &History, now: i64, tz: &TimeZone) -> anyhow::Result<[Amount; 2]> {
     let known = history.paths(PREFIX)?;
     let first = history.first_recorded()?;
-    let sum = |suffix: &str, from: i64| -> anyhow::Result<Option<f64>> {
+    let sum = |suffix: &str, from: i64| -> anyhow::Result<Option<(i64, f64)>> {
         let named = |keep: fn(&str) -> bool| matching(known.iter().map(String::as_str), PREFIX, suffix, keep);
         // an adapter can have any name that somebody gives it
         let paths = Some(named(carries)).filter(|p| !p.is_empty());
-        let mut total = None;
+        let mut total: Option<(i64, f64)> = None;
         for path in paths.unwrap_or_else(|| named(counted)) {
-            if let Some(bytes) = history.amount(&path, from, now)? {
-                *total.get_or_insert(0.) += bytes;
+            if let Some((t, bytes)) = history.amount(&path, from, now)? {
+                let (first, sum) = total.unwrap_or((t, 0.));
+                total = Some((first.min(t), sum + bytes));
             }
         }
         Ok(total)
     };
     let amount = |label, from: i64, pattern: &str| -> anyhow::Result<Amount> {
+        let both = sum("/rx_bps", from)?.zip(sum("/tx_bps", from)?);
+        // a later start in a longer history is a computer that was off
+        let late = first.is_some_and(|t| t > from);
         Ok(Amount {
             label,
-            bytes: sum("/rx_bps", from)?.zip(sum("/tx_bps", from)?),
-            since: first.filter(|&t| t > from).map(|t| clock(t as f64, pattern)),
+            bytes: both.map(|((_, received), (_, sent))| (received, sent)),
+            since: both.filter(|_| late).map(|((t, _), _)| clock(t as f64, pattern)),
         })
     };
     Ok([
