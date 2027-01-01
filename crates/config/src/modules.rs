@@ -53,6 +53,7 @@ pub const MODULES: &[Module] = &[
     module::<cgroups::Options>("cgroups", 10),
     module::<cpu::Options>("cpu", 2),
     module::<disk::Options>("disk", 2),
+    module::<NoOptions>("display", 10),
     module::<fs::Options>("fs", 30),
     module::<gpu::Options>("gpu", 2),
     module::<NoOptions>("helper", 10),

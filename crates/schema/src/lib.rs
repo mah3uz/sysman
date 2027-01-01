@@ -9,6 +9,7 @@ pub mod connections;
 pub mod cpu;
 pub mod db;
 pub mod disk;
+pub mod display;
 pub mod fs;
 pub mod gpu;
 pub mod helper;
@@ -71,6 +72,8 @@ pub struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<disk::Disk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<display::Display>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fs: Option<fs::Fs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<gpu::Gpu>,
@@ -85,7 +88,7 @@ pub struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netinfo: Option<netinfo::Netinfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power: Option<power::Power>,
+    pub power: Option<power::PowerSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure: Option<pressure::Pressure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
