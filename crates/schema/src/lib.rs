@@ -20,6 +20,7 @@ pub mod memory;
 pub mod net;
 pub mod netinfo;
 pub mod open_files;
+pub mod platform;
 pub mod power;
 pub mod pressure;
 pub mod processes;
@@ -88,7 +89,9 @@ pub struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netinfo: Option<netinfo::Netinfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power: Option<power::PowerSample>,
+    pub platform: Option<platform::Platform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<power::Power>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure: Option<pressure::Pressure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -61,6 +61,7 @@ pub const MODULES: &[Module] = &[
     module::<NoOptions>("memory", 2),
     module::<net::Options>("net", 2),
     module::<netinfo::Options>("netinfo", 60),
+    module::<NoOptions>("platform", 10),
     module::<NoOptions>("power", 60),
     module::<NoOptions>("pressure", 2),
     module::<processes::Options>("processes", 10),

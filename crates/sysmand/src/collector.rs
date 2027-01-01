@@ -105,6 +105,13 @@ pub const MODULES: &[Spec] = &[
         build: |o, sys| Ok(Box::new(collectors::netinfo::Netinfo::new(options(o)?, sys)?)),
     },
     Spec {
+        name: "platform",
+        default_interval: 10,
+        snapshot: false,
+        unlogged: &[],
+        build: |o, sys| Ok(Box::new(collectors::platform::Platform::new(options(o)?, sys))),
+    },
+    Spec {
         name: "power",
         default_interval: 60,
         snapshot: true,

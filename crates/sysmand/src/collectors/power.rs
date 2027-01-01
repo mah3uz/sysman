@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use anyhow::Result;
 use schema::power::Supply;
 use serde_json::Value;
@@ -7,77 +5,38 @@ use serde_json::Value;
 use crate::collector::{Collector, NoOptions};
 use crate::sys::Sys;
 
-const POWERCAP: &str = "/sys/class/powercap";
-
-struct Energy {
-    id: String,
-    uj: u64,
-    range: u64,
-    time: Instant,
-}
-
-impl Energy {
-    fn watts(&self, old: &Self) -> Option<f64> {
-        if self.id != old.id || self.range != old.range || self.uj > self.range || old.uj > self.range {
-            return None;
-        }
-        let delta = if self.uj >= old.uj {
-            self.uj - old.uj
-        } else {
-            self.range - old.uj + self.uj
-        };
-        let watts = delta as f64 / 1e6 / self.time.duration_since(old.time).as_secs_f64();
-        // Reject stuck counters and reset spikes outside a laptop's plausible range.
-        (watts > 0.0 && watts <= 500.0).then_some(watts)
-    }
-}
-
 pub struct Power {
-    previous: Option<Energy>,
     sys: Sys,
+}
+
+/// The magnitude only: drivers disagree on the sign, so `status` gives the direction.
+pub(super) fn battery_watts(sys: &Sys, name: &str, status: Option<&str>) -> Option<f64> {
+    let micro = |k: &str| Some(sys.int_opt(format!("/sys/class/power_supply/{name}/{k}"))? as f64 / 1e6);
+    let watts = micro("power_now").map(f64::abs).or_else(|| {
+        let volts = micro("voltage_now").filter(|v| *v > 0.0)?;
+        Some(micro("current_now")?.abs() * volts)
+    })?;
+    // firmware reports 0 when it has no rate, and absurd values after a plug or a resume
+    (watts <= 300.0 && !(watts == 0.0 && status == Some("Discharging"))).then_some(watts)
 }
 
 impl Power {
     pub fn new(_: NoOptions, sys: Sys) -> Result<Self> {
-        Ok(Self { sys, previous: None })
-    }
-
-    fn platform_energy(&self) -> Option<Energy> {
-        let id = self.sys.list(POWERCAP).into_iter().find(|id| {
-            id.starts_with("intel-rapl:")
-                && self.sys.read_opt(format!("{POWERCAP}/{id}/name")).as_deref() == Some("psys")
-        })?;
-        let read = |field| {
-            self.sys
-                .read_opt(format!("{POWERCAP}/{id}/{field}"))?
-                .parse::<u64>()
-                .ok()
-        };
-        let (uj, range, time) = if let (Some(uj), Some(range)) = (read("energy_uj"), read("max_energy_range_uj")) {
-            (uj, range, Instant::now())
-        } else {
-            let (time, reading) = self.sys.helper().read()?;
-            let zone = reading.rapl.get(&id).filter(|z| z.name == "psys")?;
-            (zone.energy_uj, zone.max_energy_range_uj, time)
-        };
-        Some(Energy { id, uj, range, time })
+        Ok(Self { sys })
     }
 
     fn supply(&self, name: &str) -> Supply {
         let text = |k: &str| self.sys.read_opt(format!("/sys/class/power_supply/{name}/{k}"));
         let int = |k: &str| text(k).and_then(|v| v.parse::<i64>().ok());
         let micro = |k: &str| int(k).map(|v| v as f64 / 1_000_000.0);
-        let kind = text("type");
-        let voltage_v = micro("voltage_now");
-        let power_w = micro("power_now").or_else(|| {
-            if kind.as_deref() != Some("Battery") {
-                return None;
-            }
-            Some(micro("current_now")?.abs() * voltage_v.filter(|v| *v > 0.0)?)
-        });
+        let (kind, status) = (text("type"), text("status"));
+        let power_w = match kind.as_deref() {
+            Some("Battery") => battery_watts(&self.sys, name, status.as_deref()),
+            _ => micro("power_now"),
+        };
         Supply {
             kind,
-            status: text("status"),
+            status,
             model_name: text("model_name"),
             manufacturer: text("manufacturer"),
             capacity_level: text("capacity_level"),
@@ -91,14 +50,14 @@ impl Power {
             charge_full_ah: micro("charge_full"),
             charge_full_design_ah: micro("charge_full_design"),
             power_w,
-            voltage_v,
+            voltage_v: micro("voltage_now"),
         }
     }
 }
 
 impl Collector for Power {
     fn sample(&mut self) -> Result<Option<Value>> {
-        let supplies = self
+        let out: schema::power::Power = self
             .sys
             .list("/sys/class/power_supply")
             .into_iter()
@@ -107,16 +66,7 @@ impl Collector for Power {
                 (name, supply)
             })
             .collect();
-        let current = self.platform_energy();
-        let platform_w = current
-            .as_ref()
-            .zip(self.previous.as_ref())
-            .and_then(|(now, old)| now.watts(old));
-        self.previous = current;
-        Ok(Some(serde_json::to_value(schema::power::PowerSample {
-            supplies,
-            platform_w,
-        })?))
+        Ok(Some(serde_json::to_value(out)?))
     }
 }
 
@@ -126,82 +76,6 @@ mod tests {
     use crate::testutil::{Fixture, assert_schema};
 
     const BASE: &str = "sys/class/power_supply";
-
-    #[test]
-    fn direct_psys_requires_two_good_readings_after_a_gap() {
-        let dir = "sys/class/powercap/intel-rapl:2";
-        let f = Fixture::new()
-            .file(&format!("{dir}/name"), "psys")
-            .file(&format!("{dir}/max_energy_range_uj"), "1000000000")
-            .file(&format!("{dir}/energy_uj"), "1000000");
-        let mut p = Power::new(NoOptions {}, f.sys()).unwrap();
-        assert!(p.sample().unwrap().unwrap().get("platform_w").is_none());
-        let file = f.path().join(dir).join("energy_uj");
-        std::fs::write(&file, "bad").unwrap();
-        assert!(p.sample().unwrap().unwrap().get("platform_w").is_none());
-        std::fs::write(&file, "2000000").unwrap();
-        assert!(p.sample().unwrap().unwrap().get("platform_w").is_none());
-        p.previous.as_mut().unwrap().time -= std::time::Duration::from_secs(2);
-        std::fs::write(file, "22000000").unwrap();
-        let v = p.sample().unwrap().unwrap();
-        assert!((0.0..=10.0).contains(&v["platform_w"].as_f64().unwrap()));
-    }
-
-    #[test]
-    fn battery_watts_prefer_native_and_use_current_magnitude_as_fallback() {
-        let f = laptop()
-            .file(&format!("{BASE}/BAT0/current_now"), "1000000")
-            .file(&format!("{BASE}/BAT1/type"), "Battery")
-            .file(&format!("{BASE}/BAT1/current_now"), "-750000")
-            .file(&format!("{BASE}/BAT1/voltage_now"), "14000000")
-            .file(&format!("{BASE}/BAT2/type"), "Battery")
-            .file(&format!("{BASE}/BAT2/current_now"), "750000");
-        let v = sample(&f);
-        assert_eq!(v["BAT0"]["power_w"], 8.5);
-        assert_eq!(v["BAT1"]["power_w"], 10.5);
-        assert!(v["BAT2"].get("power_w").is_none());
-    }
-
-    #[test]
-    fn psys_watts_validate_wrap_range_time_and_draw() {
-        let t = Instant::now();
-        let reading = |uj, seconds| Energy {
-            id: "intel-rapl:1".into(),
-            uj,
-            range: 10_000_000_000,
-            time: t + std::time::Duration::from_secs(seconds),
-        };
-        let old = reading(9_990_000_000, 0);
-        assert_eq!(reading(10_000_000, 2).watts(&old), Some(10.0));
-        assert_eq!(reading(10_000_000, 0).watts(&old), None);
-        assert_eq!(reading(10_000_000_001, 1).watts(&old), None);
-        assert_eq!(reading(0, 1).watts(&reading(5_000_000_000, 0)), None);
-        assert_eq!(reading(1, 1).watts(&reading(1, 0)), None);
-    }
-
-    #[test]
-    fn platform_uses_named_zone_and_helper_when_counter_unreadable() {
-        let f = laptop()
-            .file("sys/class/powercap/intel-rapl:0/name", "package-0")
-            .file("sys/class/powercap/intel-rapl:3/name", "psys");
-        let mut p = Power::new(NoOptions {}, f.sys()).unwrap();
-        assert!(p.sample().unwrap().unwrap().get("platform_w").is_none());
-        f.fake_helper(|_| {
-            serde_json::json!({"rapl": {"intel-rapl:3": {
-                "name": "psys", "energy_uj": 21000000, "max_energy_range_uj": 1000000000
-            }}})
-        });
-        p.previous = Some(Energy {
-            id: "intel-rapl:3".into(),
-            uj: 1000000,
-            range: 1000000000,
-            time: Instant::now() - std::time::Duration::from_secs(2),
-        });
-        let v = p.sample().unwrap().unwrap();
-        assert_schema::<schema::power::PowerSample>(&v);
-        assert!((0.0..=10.0).contains(&v["platform_w"].as_f64().unwrap()));
-        assert_eq!(v["BAT0"]["power_w"], 8.5);
-    }
 
     fn laptop() -> Fixture {
         Fixture::new()
@@ -234,8 +108,43 @@ mod tests {
 
     fn sample(f: &Fixture) -> Value {
         let v = Power::new(NoOptions {}, f.sys()).unwrap().sample().unwrap().unwrap();
-        assert_schema::<schema::power::PowerSample>(&v);
+        assert_schema::<schema::power::Power>(&v);
         v
+    }
+
+    #[test]
+    fn battery_watts_are_native_else_current_times_voltage_whatever_the_sign() {
+        let f = laptop()
+            .file(&format!("{BASE}/BAT0/current_now"), "1000000")
+            .file(&format!("{BASE}/BAT1/type"), "Battery")
+            .file(&format!("{BASE}/BAT1/status"), "Discharging")
+            .file(&format!("{BASE}/BAT1/current_now"), "-750000")
+            .file(&format!("{BASE}/BAT1/voltage_now"), "14000000")
+            .file(&format!("{BASE}/BAT2/type"), "Battery")
+            .file(&format!("{BASE}/BAT2/power_now"), "-9000000")
+            .file(&format!("{BASE}/BAT3/type"), "Battery")
+            .file(&format!("{BASE}/BAT3/current_now"), "750000");
+        let v = sample(&f);
+        assert_eq!(v["BAT0"]["power_w"], 8.5);
+        assert_eq!(v["BAT1"]["power_w"], 10.5);
+        assert_eq!(v["BAT2"]["power_w"], 9.0);
+        assert!(v["BAT3"].get("power_w").is_none());
+    }
+
+    #[test]
+    fn battery_watts_that_cannot_be_true_are_unknown() {
+        let battery = |status: &str, uw: &str| {
+            let f = Fixture::new()
+                .file(&format!("{BASE}/BAT0/type"), "Battery")
+                .file(&format!("{BASE}/BAT0/status"), status)
+                .file(&format!("{BASE}/BAT0/power_now"), uw);
+            sample(&f)["BAT0"].get("power_w").and_then(Value::as_f64)
+        };
+        assert_eq!(battery("Discharging", "0"), None);
+        assert_eq!(battery("Full", "0"), Some(0.0));
+        assert_eq!(battery("Charging", "300000000"), Some(300.0));
+        assert_eq!(battery("Charging", "300000001"), None);
+        assert_eq!(battery("Discharging", "unreadable"), None);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use schema::cpu::{Breakdown, CoreTypes, L3Group, Topology};
@@ -76,8 +78,86 @@ impl Residency {
     }
 }
 
+const IDLE_WINDOW: Duration = Duration::from_secs(10);
+/// How often the states are looked up again, as one can be turned on again at any time.
+const IDLE_LOOK: Duration = Duration::from_secs(60);
+const SHALLOW: [&str; 5] = ["POLL", "WFI", "C1", "C1E", "C1_ACPI"];
+
+/// One CPU's deepest enabled idle state, with its files kept open.
+struct IdleCpu {
+    time: File,
+    disable: File,
+    us: u64,
+}
+
+impl IdleCpu {
+    fn open(sys: &Sys, id: u32) -> Option<Self> {
+        let dir = format!("{CPU_DIR}/cpu{id}/cpuidle");
+        let deepest = sys
+            .list(&dir)
+            .iter()
+            .filter_map(|n| n.strip_prefix("state")?.parse::<u32>().ok())
+            .filter(|n| sys.read_opt(format!("{dir}/state{n}/disable")).as_deref() == Some("0"))
+            .max()?;
+        let state = format!("{dir}/state{deepest}");
+        let name = sys.read_opt(format!("{state}/name"))?;
+        if SHALLOW.contains(&name.as_str()) {
+            return None;
+        }
+        let file = |leaf: &str| File::open(sys.path(format!("{state}/{leaf}"))).ok();
+        let (time, disable) = (file("time")?, file("disable")?);
+        let us = read_number(&time)?;
+        Some(Self { time, disable, us })
+    }
+}
+
+fn read_number(file: &File) -> Option<u64> {
+    let mut buf = [0; 24];
+    let n = file.read_at(&mut buf, 0).ok()?;
+    std::str::from_utf8(&buf[..n]).ok()?.trim().parse().ok()
+}
+
+#[derive(Default)]
+struct DeepIdle {
+    cpus: Vec<IdleCpu>,
+    online: Option<String>,
+    read: Option<Instant>,
+    looked: Option<Instant>,
+}
+
+impl DeepIdle {
+    /// The kernel adds to `time` only when a CPU wakes, so only a long window says something.
+    fn step(&mut self, sys: &Sys, ids: impl Fn() -> Vec<u32>, now: Instant) -> Option<f64> {
+        let since = self.read.map(|t| now.duration_since(t));
+        if since.is_some_and(|s| s < IDLE_WINDOW) {
+            return None;
+        }
+        self.read = Some(now);
+        let mut stale = false;
+        let mut shares = Vec::with_capacity(self.cpus.len());
+        for cpu in &mut self.cpus {
+            let (Some(us), Some(0)) = (read_number(&cpu.time), read_number(&cpu.disable)) else {
+                stale = true;
+                continue;
+            };
+            let old = std::mem::replace(&mut cpu.us, us);
+            if let (Some(delta), Some(since)) = (us.checked_sub(old), since) {
+                shares.push((delta as f64 / since.as_micros() as f64).min(1.0));
+            }
+        }
+        let online = sys.read_opt(format!("{CPU_DIR}/online"));
+        if stale || online != self.online || self.looked.is_none_or(|t| now.duration_since(t) >= IDLE_LOOK) {
+            self.cpus = ids().into_iter().filter_map(|id| IdleCpu::open(sys, id)).collect();
+            self.online = online;
+            self.looked = Some(now);
+        }
+        (!shares.is_empty()).then(|| round1(100.0 * shares.iter().sum::<f64>() / shares.len() as f64))
+    }
+}
+
 pub struct Cpu {
     residency: Residency,
+    deep_idle: DeepIdle,
     sys: Sys,
     per_core: bool,
     frequency: bool,
@@ -104,23 +184,12 @@ impl Cpu {
             rapl,
             helper_rapl: None,
             residency: Residency::default(),
+            deep_idle: DeepIdle::default(),
         })
     }
 
-    fn cpu_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self
-            .sys
-            .list(CPU_DIR)
-            .iter()
-            .filter_map(|n| n.strip_prefix("cpu")?.parse().ok())
-            .filter(|id| self.sys.read_opt(format!("{CPU_DIR}/cpu{id}/online")).as_deref() != Some("0"))
-            .collect();
-        ids.sort_unstable();
-        ids
-    }
-
     fn topology(&self) -> Topology {
-        let ids = self.cpu_ids();
+        let ids = cpu_ids(&self.sys);
         let mut packages = BTreeSet::new();
         let mut cores = BTreeSet::new();
         let mut l3: BTreeMap<Vec<u32>, u64> = BTreeMap::new();
@@ -230,6 +299,8 @@ impl Collector for Cpu {
             .sys
             .read_opt("/sys/devices/system/cpu/cpuidle/low_power_idle_cpu_residency_us");
         let package_c10_pct = self.residency.step(idle.and_then(|s| s.parse().ok()), Instant::now());
+        let sys = &self.sys;
+        let deep_idle_pct = self.deep_idle.step(sys, || cpu_ids(sys), Instant::now());
         let power_w = match self.rapl.as_mut() {
             Some(r) => r.watts(&self.sys, Instant::now()),
             None => self.helper_watts(),
@@ -293,9 +364,21 @@ impl Collector for Cpu {
             temps_c,
             power_w,
             package_c10_pct,
+            deep_idle_pct,
         };
         Ok(Some(serde_json::to_value(out)?))
     }
+}
+
+fn cpu_ids(sys: &Sys) -> Vec<u32> {
+    let mut ids: Vec<u32> = sys
+        .list(CPU_DIR)
+        .iter()
+        .filter_map(|n| n.strip_prefix("cpu")?.parse().ok())
+        .filter(|id| sys.read_opt(format!("{CPU_DIR}/cpu{id}/online")).as_deref() != Some("0"))
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// The kernel already counts guest time inside user and nice, so it is moved out of them.
@@ -878,6 +961,85 @@ mod tests {
         let f = Fixture::new().file("sys/devices/system/cpu/cpuidle/low_power_idle_cpu_residency_us", "1000");
         let (_, v) = sample_twice(&f, &stat(IDLE_THEN_BUSY.0, &[]), &stat(IDLE_THEN_BUSY.1, &[]));
         assert_eq!(v["package_c10_pct"], 0.0);
+    }
+
+    fn idle_cpu(f: Fixture, id: u32, states: &[&str]) -> Fixture {
+        states.iter().enumerate().fold(f, |f, (n, name)| {
+            let dir = format!("sys/devices/system/cpu/cpu{id}/cpuidle/state{n}");
+            f.file(&format!("{dir}/name"), name)
+                .file(&format!("{dir}/disable"), "0\n")
+                .file(&format!("{dir}/time"), "1000\n")
+        })
+    }
+
+    fn set_idle(f: &Fixture, id: u32, state: u32, leaf: &str, value: &str) {
+        let file = format!("sys/devices/system/cpu/cpu{id}/cpuidle/state{state}/{leaf}");
+        std::fs::write(f.path().join(file), value).unwrap();
+    }
+
+    fn deep(idle: &mut DeepIdle, f: &Fixture, ids: &[u32], at: Instant) -> Option<f64> {
+        idle.step(&f.sys(), || ids.to_vec(), at)
+    }
+
+    #[test]
+    fn deep_idle_is_the_capped_mean_of_each_cpus_deepest_enabled_state() {
+        // Intel names beside AMD's ACPI ones; the deepest is the highest number, also past 9
+        let f = idle_cpu(Fixture::new(), 0, &["POLL", "C1", "C6", "C10"]);
+        let f = idle_cpu(f, 1, &["POLL", "C1", "C2", "C3"]);
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut idle = DeepIdle::default();
+        assert_eq!(deep(&mut idle, &f, &[0, 1], start), None);
+        set_idle(&f, 0, 3, "time", "5001000");
+        set_idle(&f, 1, 3, "time", "30001000");
+        assert_eq!(deep(&mut idle, &f, &[0, 1], at(9)), None, "too short to say");
+        assert_eq!(
+            deep(&mut idle, &f, &[0, 1], at(10)),
+            Some(75.0),
+            "50 % and no more than 100 %"
+        );
+        set_idle(&f, 0, 3, "time", "0");
+        assert_eq!(
+            deep(&mut idle, &f, &[0, 1], at(20)),
+            Some(0.0),
+            "a counter that went back is left out"
+        );
+    }
+
+    #[test]
+    fn deep_idle_follows_states_that_are_disabled_and_cpus_that_go() {
+        // Apple and ARM: WFI and one firmware state
+        let f = idle_cpu(Fixture::new(), 0, &["WFI", "cpu-sleep"]);
+        let f = idle_cpu(f, 1, &["WFI", "cpu-sleep"]);
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut idle = DeepIdle::default();
+        assert_eq!(deep(&mut idle, &f, &[0, 1], start), None);
+        set_idle(&f, 1, 1, "disable", "1");
+        set_idle(&f, 0, 1, "time", "2001000");
+        set_idle(&f, 1, 1, "time", "9001000");
+        assert_eq!(
+            deep(&mut idle, &f, &[0, 1], at(10)),
+            Some(20.0),
+            "the disabled one is not counted"
+        );
+        std::fs::remove_dir_all(f.path().join("sys/devices/system/cpu/cpu0")).unwrap();
+        set_idle(&f, 1, 1, "disable", "0");
+        let f = f.file("sys/devices/system/cpu/online", "1");
+        deep(&mut idle, &f, &[1], at(20));
+        set_idle(&f, 1, 1, "time", "13001000");
+        assert_eq!(deep(&mut idle, &f, &[1], at(30)), Some(40.0));
+    }
+
+    #[test]
+    fn a_machine_without_a_deep_state_has_no_deep_idle() {
+        let f = idle_cpu(Fixture::new(), 0, &["POLL", "C1"]);
+        let f = idle_cpu(f, 1, &["WFI"]);
+        let start = Instant::now();
+        let mut idle = DeepIdle::default();
+        for s in [0, 10, 20] {
+            assert_eq!(deep(&mut idle, &f, &[0, 1, 2], start + Duration::from_secs(s)), None);
+        }
     }
 
     #[test]

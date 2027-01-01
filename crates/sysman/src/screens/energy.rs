@@ -528,8 +528,7 @@ impl Snapshot {
         });
         let mut power = sample
             .power
-            .as_ref()
-            .map(|p| p.supplies.clone())
+            .clone()
             .or_else(|| last_power.map(|p| p.1.clone()))
             .unwrap_or_default();
         let mut temp = None;
@@ -800,7 +799,7 @@ impl Energy {
         }
         let task = cx.background_executor().spawn(async {
             let (t, json) = History::open(&db_path()).ok()?.snapshot("power").ok()??;
-            Some((t as f64, serde_json::from_str::<schema::power::PowerSample>(&json).ok()?.supplies))
+            Some((t as f64, serde_json::from_str::<Power>(&json).ok()?))
         });
         cx.spawn(async move |this, cx| {
             let last = task.await;

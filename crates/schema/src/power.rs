@@ -43,11 +43,3 @@ pub struct Supply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voltage_v: Option<f64>,
 }
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct PowerSample {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub platform_w: Option<f64>,
-    #[serde(flatten)]
-    pub supplies: Power,
-}

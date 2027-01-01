@@ -9,6 +9,7 @@ pub mod hwmon;
 pub mod memory;
 pub mod net;
 pub mod netinfo;
+pub mod platform;
 pub mod power;
 pub mod pressure;
 pub mod processes;
