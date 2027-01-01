@@ -47,9 +47,9 @@ fn here(cx: &mut TestAppContext) -> Here<'_> {
 
 impl Here<'_> {
     fn title(&mut self) -> String {
-        help(&self.shell, self.cx).read_with(self.cx, |help, cx| {
-            let assistant = help.assistant.read(cx);
-            help.in_full(&assistant.offer.as_ref().unwrap().choice, cx)
+        ask_screen(&self.shell, self.cx).read_with(self.cx, |screen, cx| {
+            let assistant = screen.assistant.read(cx);
+            screen.in_full(&assistant.offer.as_ref().unwrap().choice, cx)
         })
     }
 
@@ -69,11 +69,11 @@ impl Here<'_> {
 #[gpui::test]
 fn the_offer_names_the_model_and_follows_another_choice(cx: &mut TestAppContext) {
     let mut it = here(cx);
-    click("help-continue", it.cx);
+    click("ask-continue", it.cx);
     assert_eq!(it.title(), "Local model (qwen3.5:9b)");
     it.choose("gemma4:12b");
     assert_eq!(it.title(), "Local model (gemma4:12b)");
-    assert!(it.cx.debug_bounds("help-send-first").is_some());
+    assert!(it.cx.debug_bounds("ask-send-first").is_some());
 }
 
 // the one that was to keep the question here must not make room for one that sends it away
@@ -83,19 +83,19 @@ fn a_model_that_is_gone_is_said_in_the_offer_and_replaced_by_no_one(cx: &mut Tes
     it.choose("mistral-small4:24b");
     let usable = it.assistant.read_with(it.cx, |a, _| a.usable().map(|c| c.name));
     assert_eq!(usable, Some(NAME));
-    click("help-continue", it.cx);
+    click("ask-continue", it.cx);
     assert_eq!(it.problem().as_deref(), Some("The model that you chose is not there"));
-    assert!(it.cx.debug_bounds("help-send-first").is_none());
-    assert!(it.cx.debug_bounds("help-model").is_some(), "no way to another one");
+    assert!(it.cx.debug_bounds("ask-send-first").is_none());
+    assert!(it.cx.debug_bounds("ask-model").is_some(), "no way to another one");
     it.choose("qwen3.5:9b");
     assert_eq!(it.problem(), None);
-    assert!(it.cx.debug_bounds("help-send-first").is_some());
+    assert!(it.cx.debug_bounds("ask-send-first").is_some());
 }
 
 #[gpui::test]
 fn nothing_goes_to_the_model_before_while_another_is_looked_at(cx: &mut TestAppContext) {
     let it = here(cx);
-    click("help-continue", it.cx);
+    click("ask-continue", it.cx);
     it.all
         .update(it.cx, |all, cx| all.choose_model(model("gemma4:12b"), cx));
     it.assistant.update(it.cx, |a, cx| {

@@ -5,7 +5,7 @@ use gpui_component::WindowExt;
 
 use super::*;
 use crate::data::cases::{self as data, Case, INSTEAD, Note, State};
-use crate::screens::help::cases::{Cases, Kept};
+use crate::screens::ask::cases::{Cases, Kept};
 use crate::ui::places::Keep as _;
 
 const TITLE: &str = "there is no sound";
@@ -37,7 +37,7 @@ fn cases(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Kept {
 }
 
 fn show_all(cx: &mut VisualTestContext) {
-    cx.update(|_, cx| navigate(Tab::Help, View::Cases, Link::default(), cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Cases, Link::default(), cx));
     settle(cx);
 }
 
@@ -49,7 +49,7 @@ fn rest(cx: &mut VisualTestContext) {
 
 fn show(id: &str, cx: &mut VisualTestContext) {
     let link = Subject::Case(id.into()).into();
-    cx.update(|_, cx| navigate(Tab::Help, View::Cases, link, cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Cases, link, cx));
     settle(cx);
     rest(cx);
 }
@@ -96,7 +96,7 @@ fn an_answer_that_is_kept_has_its_signs_and_is_there_after_a_restart(cx: &mut Te
     ask_about(&[SOUND]);
     let (shell, cx) = test_window(cx);
     open(question(TITLE), cx);
-    click("help-keep", cx);
+    click("ask-keep", cx);
     let kept = all();
     let Some(Reply::Cause(answer)) = asked(&shell, cx)[0].reply.as_deref().cloned() else {
         panic!()
@@ -121,9 +121,9 @@ fn a_problem_that_is_gone_is_kept_with_what_was_wrong(cx: &mut TestAppContext) {
     ask_about(&[SOUND, WELL]);
     let (shell, cx) = test_window(cx);
     open(question(TITLE), cx);
-    click("help-again", cx);
+    click("ask-check-again", cx);
     assert!(asked(&shell, cx)[1].causes().is_empty());
-    click("help-keep", cx);
+    click("ask-keep", cx);
     let kept = all();
     assert_eq!(kept[0].title, TITLE, "not “Check again”");
     assert_eq!(kept[0].signs[0].thing, unit("pipewire.service"));
@@ -144,7 +144,7 @@ fn an_older_case_with_the_same_signs_is_told_before_the_answer(cx: &mut TestAppC
     (old.fix, old.closed_us) = (Some("Restarted it".into()), Some(AT));
     data::save(&mut old).unwrap();
 
-    help(&shell, cx).update(cx, |help, cx| help.start_over(cx));
+    ask_screen(&shell, cx).update(cx, |screen, cx| screen.start_over(cx));
     open(question(TITLE), cx);
     let said = data::like(&answer)[0].said.clone();
     assert!(said.contains("\"Restarted it\" helped"), "{said}");
@@ -154,12 +154,12 @@ fn an_older_case_with_the_same_signs_is_told_before_the_answer(cx: &mut TestAppC
         "in the words of the terminal: {told:?}"
     );
     let (before, cause) = (
-        cx.debug_bounds("help-like").unwrap(),
-        cx.debug_bounds("help-try-0").unwrap(),
+        cx.debug_bounds("ask-like").unwrap(),
+        cx.debug_bounds("ask-try-0").unwrap(),
     );
     assert!(before.bottom() < cause.top());
 
-    click("help-like", cx);
+    click("ask-like", cx);
     assert_eq!(cases(&shell, cx).open, Some(old.id));
 }
 
@@ -169,8 +169,8 @@ fn what_was_kept_a_moment_ago_is_not_told_as_an_older_case(cx: &mut TestAppConte
     ask_about(&[SOUND, SOUND]);
     let (shell, cx) = test_window(cx);
     open(question(TITLE), cx);
-    click("help-keep", cx);
-    click("help-again", cx);
+    click("ask-keep", cx);
+    click("ask-check-again", cx);
     assert_eq!(asked(&shell, cx)[1].like, []);
 }
 
@@ -458,7 +458,7 @@ mod watched {
         let id = since_yesterday();
         made_up::ask_about(&[FAILED]);
         cx.update(|_, cx| watch_cases(cx));
-        cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+        cx.update(|_, cx| navigate(Tab::Ask, View::Main, Link::default(), cx));
         pass(30, cx);
         assert!(
             data::read(&id).unwrap().watched().is_some(),
@@ -467,7 +467,7 @@ mod watched {
         pass(60, cx);
         assert!(data::read(&id).unwrap().came_back().is_some());
         assert!(says(&format!("“{TITLE}” came back"), cx));
-        click("help-noticed-0", cx);
+        click("ask-noticed-0", cx);
         rest(cx);
         assert_eq!(cases(&shell, cx).open, Some(id.clone()));
         assert!(cx.debug_bounds("case-watched").is_some());
@@ -482,7 +482,7 @@ mod watched {
         let last = asked(&shell, cx).pop().unwrap();
         assert!(last.said.contains("pipewire"), "{}", last.said);
         data::change(&id, |c| c.state = State::DidNotHelp).unwrap();
-        help(&shell, cx).update(cx, |help, cx| help.start_over(cx));
+        ask_screen(&shell, cx).update(cx, |screen, cx| screen.start_over(cx));
         cx.update(|_, cx| cases_changed(cx));
         settle(cx);
         assert!(!says("came back", cx), "whoever wrote that it did not help knows");

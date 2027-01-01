@@ -1088,7 +1088,7 @@ impl Render for Insights {
         let pressure = self.pressure_section(cx).into_any_element();
         let growth = (!self.board.is_empty()).then(|| self.growth_section(cx).into_any_element());
         let consumers = self.consumers_section(cx).into_any_element();
-        let switch = views::switch(Tab::Help, cx).map(|switch| toolbar(cx).child(switch));
+        let switch = views::switch(Tab::Ask, cx).map(|switch| toolbar(cx).child(switch));
         let page = div().id("insights").flex_1().min_h_0().overflow_y_scroll().child(
             div()
                 .flex()
@@ -1303,7 +1303,7 @@ mod tests {
 
         let (shell, cx) = test_window(cx);
         cx.update(|_, cx| pick(Scope::Dashboard, Period::Last(Range::M5), cx));
-        cx.update(|_, cx| navigate(Tab::Help, View::Findings, Link::default(), cx));
+        cx.update(|_, cx| navigate(Tab::Ask, View::Findings, Link::default(), cx));
         settle(cx);
         let shown = |cx: &mut gpui::VisualTestContext| {
             shell.read_with(cx, |shell, cx| {

@@ -8,7 +8,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
-use super::Help;
+use super::AskScreen;
 use super::assistant::Assistant;
 use super::tray::{Source, goes, pasted};
 use crate::data::assist::{Attached, Attachment, Notice};
@@ -60,7 +60,7 @@ fn sized(is_picture: bool, size: &str) -> SharedString {
     }
 }
 
-impl Help {
+impl AskScreen {
     fn preview(&self, file: Option<&Attachment>, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let Some(file) = file else {
@@ -179,7 +179,7 @@ impl Help {
             some => self.preview(some, cx),
         };
         let tile = Tile {
-            id: ("help-file", key).into(),
+            id: ("ask-file", key).into(),
             name: name.clone(),
             size,
             said: said.clone(),
@@ -188,7 +188,7 @@ impl Help {
         };
         let opens = file.is_some();
         let tile = Self::drawn(tile, true, cx)
-            .debug_selector(move || format!("help-file-{key}"))
+            .debug_selector(move || format!("ask-file-{key}"))
             .map(|d| if opens { stop(d, said, t.blue) } else { d.tab_index(0) })
             .focus_visible(|d| d.border_color(t.blue))
             .track_focus(&entry.focus.clone().tab_index(0).tab_stop(true))
@@ -214,11 +214,11 @@ impl Help {
                 ))
             })
             .test_support();
-        let remove = named(Button::new(("help-file-remove", key)), format!("Take out {name}"))
+        let remove = named(Button::new(("ask-file-remove", key)), format!("Take out {name}"))
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::X))
-            .debug_selector(move || format!("help-file-remove-{key}"))
+            .debug_selector(move || format!("ask-file-remove-{key}"))
             .on_click(cx.listener(move |this, _, window, cx| this.take_out(key, window, cx)));
         Some(
             div().relative().min_w_0().child(tile).child(
@@ -261,7 +261,7 @@ impl Help {
             .filter_map(|entry| self.waiting(entry.key, name.as_deref(), cx));
         let tiles = (!tray.entries.is_empty()).then(|| {
             div()
-                .id("help-files")
+                .id("ask-files")
                 .max_h(rem_px(TILES))
                 .overflow_y_scroll()
                 .child(Self::tiles(window).children(tiles))
@@ -353,7 +353,7 @@ impl Help {
             .gap(rem_px(4.))
             .children(notes);
         let row = div().flex().flex_row().items_start().gap(rem_px(6.)).px(rem_px(2.));
-        (!all.is_empty()).then(|| row.child(notes).child(Self::hide("help-refused-clear", cx)))
+        (!all.is_empty()).then(|| row.child(notes).child(Self::hide("ask-refused-clear", cx)))
     }
 
     fn hide(id: &'static str, cx: &Context<Self>) -> Button {
@@ -366,8 +366,8 @@ impl Help {
             1 => ("You pasted where a file is, not what is in it.", "Add the file"),
             _ => ("You pasted where files are, not what is in them.", "Add the files"),
         };
-        let add = button("help-add-named", add, cx)
-            .debug_selector(|| "help-add-named".into())
+        let add = button("ask-add-named", add, cx)
+            .debug_selector(|| "ask-add-named".into())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.assistant.update(cx, |a, cx| {
                     let files = std::mem::take(&mut a.tray.named);
@@ -377,7 +377,7 @@ impl Help {
             }));
         let row = div().flex().flex_row().items_center().gap(rem_px(6.)).px(rem_px(2.));
         let note = note(IconName::Info, None, text, cx).flex_1().min_w_0();
-        Some(row.child(note).child(add).child(Self::hide("help-named-hide", cx)))
+        Some(row.child(note).child(add).child(Self::hide("ask-named-hide", cx)))
     }
 
     /// The ways to add something: with words, or as icons where there is nothing yet.
@@ -390,15 +390,15 @@ impl Help {
                 named(Button::new(id), label).ghost().small().icon(Icon::new(icon))
             }
         };
-        let clip = way("help-add-file", IconName::Paperclip, "Add a file")
-            .debug_selector(|| "help-add-file".into())
+        let clip = way("ask-add-file", IconName::Paperclip, "Add a file")
+            .debug_selector(|| "ask-add-file".into())
             .on_click(cx.listener(|this, _, _, cx| this.get(Assistant::pick, cx)));
         let mut all = vec![clip.into_any_element()];
         if assistant.camera == Some(true) {
             let blind = assistant.sees() == Some(false);
             let name = assistant.receiver().map_or_else(String::new, |(name, _)| name);
-            let camera = way("help-screenshot", IconName::Camera, "Take a screenshot")
-                .debug_selector(|| "help-screenshot".into())
+            let camera = way("ask-screenshot", IconName::Camera, "Take a screenshot")
+                .debug_selector(|| "ask-screenshot".into())
                 .loading(assistant.shooting())
                 .disabled(blind || assistant.shooting())
                 .when(blind, |b| b.tooltip(format!("{name} can't look at pictures")))
@@ -420,14 +420,14 @@ impl Help {
             };
             let said = format!("{is} {}, {}, was sent{gone}", file.name, file.size);
             let tile = Tile {
-                id: SharedString::from(format!("help-sent-{item}-{n}")).into(),
+                id: SharedString::from(format!("ask-sent-{item}-{n}")).into(),
                 name: file.name.clone(),
                 size: sized(file.is_picture, &file.size),
                 said: said.clone(),
                 preview: self.preview(file.kept.as_ref(), cx),
                 held_back: false,
             };
-            let tile = Self::drawn(tile, false, cx).debug_selector(move || format!("help-sent-{item}-{n}"));
+            let tile = Self::drawn(tile, false, cx).debug_selector(move || format!("ask-sent-{item}-{n}"));
             let tile = match file.kept.clone() {
                 None => tile,
                 Some(file) => stop(tile, said, t.blue)
@@ -495,7 +495,7 @@ impl Help {
                     this.explains = false;
                     this.connecting.close();
                 };
-                Self::closes("help-explained", cx, close).into_any_element()
+                Self::closes("ask-explained", cx, close).into_any_element()
             });
             let why = note(IconName::Info, None, self.why_assistant(cx), cx)
                 .flex_1()
@@ -507,14 +507,14 @@ impl Help {
                 .gap(rem_px(6.))
                 .child(why)
                 .children(hide);
-            let way = self.way_to_one("help-files-assistant", false, None, cx);
+            let way = self.way_to_one("ask-files-assistant", false, None, cx);
             let all = div().flex().flex_col().gap(rem_px(8.)).px(rem_px(2.));
             return Some(all.child(why).children(way));
         }
         let all = self.assistants.read(cx);
         let first = assistant.talk.asked.is_empty() && assistant.choices().is_some() && !all.closed();
         let wanted = first && (self.connecting.came().is_some() || assistant.usable().is_none());
-        let close = Self::closes("help-assistant-close", cx, |this, cx| {
+        let close = Self::closes("ask-assistant-close", cx, |this, cx| {
             this.connecting.close();
             this.assistants.update(cx, |all, cx| {
                 if all.none_connected() {
@@ -522,7 +522,7 @@ impl Help {
                 }
             });
         });
-        let shown = wanted.then(|| self.way_to_one("help-assistant", false, Some(close.into_any_element()), cx));
+        let shown = wanted.then(|| self.way_to_one("ask-assistant", false, Some(close.into_any_element()), cx));
         shown.flatten().map(|line| line.px(rem_px(2.)))
     }
 
@@ -580,7 +580,7 @@ impl Help {
             .bg(t.window)
             .invisible()
             .drag_over::<ExternalPaths>(|style, _, _, _| style.visible())
-            .debug_selector(|| "help-drop".into())
+            .debug_selector(|| "ask-drop".into())
             .child(area)
     }
 

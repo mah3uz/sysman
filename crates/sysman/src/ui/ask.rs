@@ -13,7 +13,7 @@ pub const LABEL: &str = "Ask about this";
 pub const ICON: IconName = IconName::MessageCircleQuestionMark;
 
 /// Only this says where a question is asked.
-const SCREEN: Tab = Tab::Help;
+const SCREEN: Tab = Tab::Ask;
 
 pub fn ask_about(subject: impl Into<Option<Subject>>, at_us: Option<u64>, cx: &mut App) {
     let link = Link {

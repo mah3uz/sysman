@@ -152,9 +152,9 @@ pub fn choices() -> Vec<Choice> {
     agent.map(Choice::of).collect()
 }
 
-/// Also while `SYSMAN_DEV_HELP` shows made-up answers, beside which no real assistant is looked for.
+/// Also while `SYSMAN_DEV_ASK_SCENE` shows made-up answers, beside which no real assistant is looked for.
 pub fn ways() -> Option<Ways> {
-    let scene = scene().or(std::env::var_os("SYSMAN_DEV_HELP").map(|_| "none"))?;
+    let scene = scene().or(std::env::var_os("SYSMAN_DEV_ASK_SCENE").map(|_| "none"))?;
     Some(Ways {
         look: Arc::new(move || found(scene)),
         there: Arc::new(|_| false),

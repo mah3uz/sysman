@@ -9,7 +9,7 @@ use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
 
 use super::page::column;
-use super::{CHANGES, Help, Question};
+use super::{AskScreen, CHANGES, Question};
 use crate::data::cases::{Case, writer};
 use crate::data::desktop::Behind;
 use crate::data::insights::{self, Insight};
@@ -109,7 +109,7 @@ fn came_back(cases: &[Case]) -> Vec<Noticed> {
             title: format!("“{}” came back", case.title),
             detail: format!("{when}. The case shows what was seen, and what helped before.{by}"),
             behind: None,
-            to: (Tab::Help, Subject::Case(case.id.clone()).into()),
+            to: (Tab::Ask, Subject::Case(case.id.clone()).into()),
         })
     });
     all.collect()
@@ -121,7 +121,7 @@ struct Deleted(Mark);
 impl Global for Deleted {}
 
 /// Today's marks, each asked about as "It just happened" is, at its own time.
-fn marked(cx: &mut Context<Help>) -> Vec<Div> {
+fn marked(cx: &mut Context<AskScreen>) -> Vec<Div> {
     let today = |t: i64| marks::clock(t, "%F");
     let now = today(now_us() as i64 / 1_000_000);
     let all = marks::shown();
@@ -137,14 +137,14 @@ fn marked(cx: &mut Context<Help>) -> Vec<Div> {
             } else {
                 format!("{at} · {words}")
             };
-            let delete = Button::new(("help-mark-delete", i))
+            let delete = Button::new(("ask-mark-delete", i))
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::X));
             let (asked, gone) = (mark.t.max(0) as u64 * 1_000_000, mark.clone());
             line()
                 .child(
-                    button(("help-mark", i), label, cx)
+                    button(("ask-mark", i), label, cx)
                         .icon(Icon::new(IconName::Bookmark))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ask_link(&Link::at(asked), cx);
@@ -163,7 +163,7 @@ fn marked(cx: &mut Context<Help>) -> Vec<Div> {
     if let Some(Deleted(mark)) = cx.try_global::<Deleted>() {
         let mark = mark.clone();
         let said = format!("Deleted the mark of {}.", marks::clock(mark.t, "%H:%M"));
-        let undo = button("help-mark-undo", "Undo", cx).on_click(cx.listener(move |_, _, _, cx| {
+        let undo = button("ask-mark-undo", "Undo", cx).on_click(cx.listener(move |_, _, _, cx| {
             if marks::add(&marks::path(), mark.t, &mark.words).is_ok() {
                 cx.remove_global::<Deleted>();
             }
@@ -178,19 +178,19 @@ fn section() -> Div {
     div().flex().flex_col().gap(rem_px(10.))
 }
 
-impl Help {
+impl AskScreen {
     pub(super) fn start(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let lately = section()
             .child(part_title("Did it start not long ago?", cx))
             .child(
-                self.lately("help-moment", IconName::Clock, "It just happened", cx, |this, cx| {
+                self.lately("ask-moment", IconName::Clock, "It just happened", cx, |this, cx| {
                     this.ask_link(&Link::at(now_us()), cx);
                 })
                 .child(footnote_said("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
             )
             .children(marked(cx))
             .child(
-                self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
+                self.lately("ask-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
                     this.ask(CHANGES, Question::Changes, None, cx);
                 })
                 .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
@@ -281,7 +281,7 @@ impl Help {
                     .map(|(i, n)| self.thing(i, n, cx)),
             )
             .when(more > 0, |d| {
-                d.child(fold("help-more-noticed", label, self.more_noticed, move |_, cx| {
+                d.child(fold("ask-more-noticed", label, self.more_noticed, move |_, cx| {
                     this.update(cx, |this, cx| {
                         this.more_noticed = !this.more_noticed;
                         cx.notify();
@@ -307,8 +307,8 @@ impl Help {
             None => format!("{}. {detail}", n.title),
         };
         callout(n.icon, tint, n.title, detail, cx)
-            .id(("help-noticed", i))
-            .debug_selector(move || format!("help-noticed-{i}"))
+            .id(("ask-noticed", i))
+            .debug_selector(move || format!("ask-noticed-{i}"))
             .role(Role::Button)
             .aria_label(name)
             .cursor_pointer()
@@ -377,13 +377,13 @@ mod tests {
     }
 
     fn asked_about(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
-        let help = shell.read_with(cx, |shell, _| shell.screen::<Help>()).unwrap();
-        help.read_with(cx, |help, cx| {
+        let screen = shell.read_with(cx, |shell, _| shell.screen::<AskScreen>()).unwrap();
+        screen.read_with(cx, |screen, cx| {
             let moment = |a: &super::super::Asked| match a.question {
                 Question::Cause(Start::Moment(at_us)) => Some(at_us),
                 _ => None,
             };
-            help.assistant.read(cx).talk.asked.iter().filter_map(moment).collect()
+            screen.assistant.read(cx).talk.asked.iter().filter_map(moment).collect()
         })
     }
 
@@ -397,7 +397,7 @@ mod tests {
         marks::add(&path, now - 3 * 86_400, "last week").unwrap();
         let mark = marks::add(&path, now, "froze").unwrap();
         let (shell, cx) = test_window(cx);
-        cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+        cx.update(|_, cx| navigate(Tab::Ask, View::Main, Link::default(), cx));
         settle(cx);
         let label = format!("{} · froze", marks::clock(now, "%H:%M"));
         let delete = format!("Delete the mark of {}", marks::clock(now, "%H:%M"));

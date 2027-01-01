@@ -204,7 +204,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Search, cx| {
         let small = cx.active_window().is_some_and(|w| windows::is(Which::Ask, w, cx));
         let which = if small { Which::Ask } else { Which::Main };
-        if small || windows::help(which, cx).is_some() {
+        if small || windows::screen(which, cx).is_some() {
             return cx.defer(move |cx| windows::type_a_question(which, cx));
         }
         unless_dialog(cx, shell::search);

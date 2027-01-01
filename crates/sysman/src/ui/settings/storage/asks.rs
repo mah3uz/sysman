@@ -4,7 +4,7 @@ use gpui_component::switch::Switch;
 use super::{Storage, footnote, group, group_title, row, value};
 use crate::charts::format::{bytes, plural};
 use crate::data::asks::{DAYS_MAX, on, set_on};
-use crate::screens::help;
+use crate::screens::ask;
 use crate::ui::theme::theme;
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::confirm::Confirm;
@@ -57,7 +57,7 @@ impl Storage {
 
     fn remove_asks(&mut self, cx: &mut Context<Self>) {
         self.not_removed = None;
-        let removed = help::remove_conversations(cx);
+        let removed = ask::remove_conversations(cx);
         cx.spawn(async move |this, cx| {
             let Ok(done) = removed.recv().await else { return };
             this.update(cx, |this, cx| {

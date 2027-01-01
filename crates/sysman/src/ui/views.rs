@@ -32,7 +32,7 @@ impl View {
             Tab::Services => &[Self::Main, Self::Scheduled, Self::Startup, Self::Boot],
             Tab::Logs => &[Self::Main, Self::Security],
             Tab::Network => &[Self::Main, Self::Connections],
-            Tab::Help => &[Self::Main, Self::Findings, Self::Cases],
+            Tab::Ask => &[Self::Main, Self::Findings, Self::Cases],
             _ => &[Self::Main],
         }
     }
@@ -124,9 +124,9 @@ mod tests {
 
     #[test]
     fn the_old_name_of_a_tab_still_opens_it() {
-        assert_eq!(Tab::Help.label(), "Ask");
+        assert_eq!(Tab::Ask.label(), "Ask");
         for name in ["Help", "help", "ask"] {
-            assert_eq!(named(name), Some((Tab::Help, View::Main)), "{name}");
+            assert_eq!(named(name), Some((Tab::Ask, View::Main)), "{name}");
         }
     }
 

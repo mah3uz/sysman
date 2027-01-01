@@ -242,7 +242,7 @@ impl Scope {
             Self::Hardware => Tab::Hardware,
             Self::Logs => Tab::Logs,
             Self::Security | Self::Activity => return (Tab::Logs, View::Security),
-            Self::Findings => return (Tab::Help, View::Findings),
+            Self::Findings => return (Tab::Ask, View::Findings),
             Self::Connections => return (Tab::Network, View::Connections),
             Self::Explorer => Tab::Explorer,
         };

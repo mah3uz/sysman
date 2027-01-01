@@ -51,13 +51,13 @@ impl<'a> Scene<'a> {
         cx: &'a mut TestAppContext,
     ) -> Self {
         let mut scene = Self::new(manner, cx);
-        click("help-continue", scene.cx);
+        click("ask-continue", scene.cx);
         let first = call(&scene.folder).to_string();
         scene.assistant.update(scene.cx, |a, _| {
             let offer = a.offer.as_mut().unwrap();
             (offer.message, offer.also) = (first, String::new());
         });
-        scene.press("help-send-first");
+        scene.press("ask-send-first");
         scene
     }
 
@@ -139,9 +139,10 @@ impl<'a> Scene<'a> {
     }
 
     pub fn written(&mut self) -> String {
-        let help = help(&self.shell, self.cx);
-        help.read_with(self.cx, |help, cx| {
-            help.writing
+        let screen = ask_screen(&self.shell, self.cx);
+        screen.read_with(self.cx, |screen, cx| {
+            screen
+                .writing
                 .as_ref()
                 .map(|w| w.read(cx).value().to_string())
                 .unwrap_or_default()
@@ -149,9 +150,9 @@ impl<'a> Scene<'a> {
     }
 
     pub fn write(&mut self, text: &'static str) {
-        let help = help(&self.shell, self.cx);
-        help.update_in(self.cx, |help, window, cx| {
-            let field = help.writing.clone().unwrap();
+        let screen = ask_screen(&self.shell, self.cx);
+        screen.update_in(self.cx, |screen, window, cx| {
+            let field = screen.writing.clone().unwrap();
             field.update(cx, |s, cx| {
                 s.select_all(window, cx);
                 s.insert(text, window, cx);
@@ -188,18 +189,18 @@ pub(super) const COMMAND: &str = "echo it ran >> RAN";
 #[gpui::test]
 fn nothing_starts_before_the_click_and_what_is_shown_is_what_is_sent(cx: &mut TestAppContext) {
     let mut scene = Scene::new(TELLS, cx);
-    click("help-continue", scene.cx);
-    let help = help(&scene.shell, scene.cx);
-    help.update_in(scene.cx, |help, window, cx| {
-        let message = help.boxes.as_ref().unwrap().message.clone();
+    click("ask-continue", scene.cx);
+    let screen = ask_screen(&scene.shell, scene.cx);
+    screen.update_in(scene.cx, |screen, window, cx| {
+        let message = screen.boxes.as_ref().unwrap().message.clone();
         message.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.insert("My own words", window, cx);
         });
     });
     click("offer-also", scene.cx);
-    let shown = help.read_with(scene.cx, |help, cx| {
-        let boxes = help.boxes.as_ref().unwrap();
+    let shown = screen.read_with(scene.cx, |screen, cx| {
+        let boxes = screen.boxes.as_ref().unwrap();
         format!("{}\n\n{}", boxes.message.read(cx).value(), boxes.also.read(cx).value())
     });
     tap("enter", scene.cx);
@@ -216,7 +217,7 @@ fn nothing_starts_before_the_click_and_what_is_shown_is_what_is_sent(cx: &mut Te
 
     let shown = shown.trim().to_owned();
     assert!(shown.starts_with("My own words"), "{shown}");
-    click("help-send-first", scene.cx);
+    click("ask-send-first", scene.cx);
     scene.until(|a| {
         let talking = a.talking.as_ref().unwrap();
         matches!(talking.assist.state(), State::Idle)
@@ -243,8 +244,8 @@ fn nothing_starts_before_the_click_and_what_is_shown_is_what_is_sent(cx: &mut Te
 #[gpui::test]
 fn not_now_sends_nothing(cx: &mut TestAppContext) {
     let mut scene = Scene::new(TELLS, cx);
-    click("help-continue", scene.cx);
-    click("help-not-now", scene.cx);
+    click("ask-continue", scene.cx);
+    click("ask-not-now", scene.cx);
     scene.pass(LONGEST);
     assert!(
         scene
@@ -252,7 +253,7 @@ fn not_now_sends_nothing(cx: &mut TestAppContext) {
             .read_with(scene.cx, |a, _| a.offer.is_none() && a.talking.is_none())
     );
     assert!(
-        scene.cx.debug_bounds("help-continue").is_some(),
+        scene.cx.debug_bounds("ask-continue").is_some(),
         "it can still be chosen"
     );
 }
@@ -291,7 +292,7 @@ fn no_key_that_is_pressed_for_something_else_answers(cx: &mut TestAppContext) {
         assert!(scene.waits(), "{keys} answered the card");
     }
     scene.write("go on then");
-    let field = help(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
+    let field = ask_screen(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
     scene.cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
     tap("enter", scene.cx);
     scene.pass(POLL);
@@ -316,7 +317,7 @@ fn whoever_uses_the_keyboard_can_answer(cx: &mut TestAppContext) {
             tap("enter", scene.cx);
             scene.idle();
             assert!(scene.did());
-            let field = help(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
+            let field = ask_screen(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
             let writes = scene.cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
             assert!(writes, "the keys go nowhere once the button is gone");
             return;
@@ -482,7 +483,7 @@ fn the_talk_goes_on_while_another_screen_is_looked_at(cx: &mut TestAppContext) {
     wait(scene.cx);
     scene
         .cx
-        .update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+        .update(|_, cx| navigate(Tab::Ask, View::Main, Link::default(), cx));
     draw(scene.cx);
     assert!(scene.waits());
     assert_eq!(asked(&scene.shell, scene.cx).len(), 1, "the question it is about");
@@ -495,9 +496,9 @@ fn the_talk_goes_on_while_another_screen_is_looked_at(cx: &mut TestAppContext) {
 fn stop_gives_back_what_was_not_sent(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
     scene.write("Look at the cable too");
-    click("help-say", scene.cx);
+    click("ask-say", scene.cx);
     assert_eq!(scene.written(), "", "it waits to be sent");
-    click("help-stop", scene.cx);
+    click("ask-stop", scene.cx);
     scene.until(|a| {
         matches!(
             a.talking.as_ref().unwrap().assist.state(),
@@ -571,7 +572,7 @@ fn an_assistant_that_works_only_in_a_terminal_can_be_given_what_sysman_found(cx:
         a.look(cx);
     });
     settle(scene.cx);
-    click("help-report", scene.cx);
+    click("ask-report", scene.cx);
     assert!(copied(scene.cx).contains("no sound"));
 
     scene.assistant.update(scene.cx, |a, cx| {
@@ -579,11 +580,11 @@ fn an_assistant_that_works_only_in_a_terminal_can_be_given_what_sysman_found(cx:
         a.look(cx);
     });
     settle(scene.cx);
-    click("help-continue", scene.cx);
+    click("ask-continue", scene.cx);
     scene.assistant.update(scene.cx, |a, cx| a.choose("Goose", cx));
     settle(scene.cx);
-    assert!(scene.cx.debug_bounds("help-send-first").is_none());
-    click("help-copy-first", scene.cx);
+    assert!(scene.cx.debug_bounds("ask-send-first").is_none());
+    click("ask-copy-first", scene.cx);
     let whole = scene
         .assistant
         .read_with(scene.cx, |a, _| a.offer.as_ref().unwrap().whole());
@@ -593,14 +594,14 @@ fn an_assistant_that_works_only_in_a_terminal_can_be_given_what_sysman_found(cx:
 #[gpui::test]
 fn an_answer_is_copied_as_it_was_written_and_only_once_it_is_all_there(cx: &mut TestAppContext) {
     let mut scene = Scene::picture("writing", cx);
-    assert!(!scene.has("help-copy-answer"), "more of it comes");
+    assert!(!scene.has("ask-copy-answer"), "more of it comes");
     let first = asked(&scene.shell, scene.cx)[0].clone();
     scene.assistant.update(scene.cx, |a, cx| {
         a.clear(cx);
         a.made_up("formatted", &first, cx);
     });
     settle(scene.cx);
-    scene.press("help-copy-answer");
+    scene.press("ask-copy-answer");
     let copied = scene.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(copied.ends_with(made_up::ANSWER.trim()), "{copied}");
 }
@@ -608,7 +609,7 @@ fn an_answer_is_copied_as_it_was_written_and_only_once_it_is_all_there(cx: &mut 
 #[gpui::test]
 fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut TestAppContext) {
     let mut scene = Scene::picture("book", cx);
-    assert!(!scene.has("help-newest"), "it is at the end");
+    assert!(!scene.has("ask-newest"), "it is at the end");
     let over = gpui::point(px(640.), px(400.));
     scene.cx.simulate_mouse_move(over, None, Default::default());
     scene.cx.simulate_event(gpui::ScrollWheelEvent {
@@ -617,10 +618,10 @@ fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut Test
         ..Default::default()
     });
     settle(scene.cx);
-    assert!(scene.has("help-newest"));
-    scene.press("help-newest");
+    assert!(scene.has("ask-newest"));
+    scene.press("ask-newest");
     settle(scene.cx);
-    assert!(!scene.has("help-newest"));
+    assert!(!scene.has("ask-newest"));
 }
 
 #[gpui::test]
@@ -666,7 +667,7 @@ fn what_sysman_says_is_selected_as_one_and_what_can_be_clicked_still_opens(cx: &
     assert_eq!(drag(log, log, cx).trim(), "could not load the settings file");
     let in_ask = |cx: &mut VisualTestContext| {
         draw(cx);
-        cx.debug_bounds("help-pop-out").is_some()
+        cx.debug_bounds("ask-pop-out").is_some()
     };
     assert!(in_ask(cx), "it was not a click");
     cx.simulate_click(log.center(), Modifiers::default());

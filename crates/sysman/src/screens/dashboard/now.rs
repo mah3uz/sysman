@@ -154,7 +154,7 @@ mod tests {
     use super::*;
     use crate::data::insights::Severity;
     use crate::data::now::{Check, Item, Kind, Subject, Target};
-    use crate::screens::help::Help;
+    use crate::screens::ask::AskScreen;
     use crate::ui::now::fake;
     use crate::ui::shell::{settle, test_window};
     use crate::ui::widgets::{met, nameless, press};
@@ -206,7 +206,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_click_on_an_item_asks_help_for_its_cause(cx: &mut TestAppContext) {
+    fn a_click_on_an_item_asks_for_its_cause(cx: &mut TestAppContext) {
         let (shell, cx) = test_window(cx);
         let strip = strip(Some(items(3)), cx);
         cx.simulate_click(
@@ -214,7 +214,7 @@ mod tests {
             Modifiers::default(),
         );
         settle(cx);
-        assert!(shell.read_with(cx, |shell, _| shell.screen::<Help>().is_some()));
+        assert!(shell.read_with(cx, |shell, _| shell.screen::<AskScreen>().is_some()));
     }
 
     #[gpui::test]
@@ -232,6 +232,6 @@ mod tests {
         press("tab", cx);
         press("enter", cx);
         settle(cx);
-        assert!(shell.read_with(cx, |shell, _| shell.screen::<Help>().is_some()));
+        assert!(shell.read_with(cx, |shell, _| shell.screen::<AskScreen>().is_some()));
     }
 }

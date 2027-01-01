@@ -3,7 +3,7 @@ use gpui_kit_assets::IconName;
 
 use super::answer::UNREAD;
 use super::question::when;
-use super::{Fold, Help};
+use super::{AskScreen, Fold};
 use crate::data::cause::{SinceYesterday, Told, told};
 use crate::data::changes::{Change, Kind, Subject, Thing};
 use crate::ui::context::{self, Link};
@@ -115,7 +115,7 @@ pub(super) fn unread(c: &SinceYesterday) -> Vec<String> {
         .collect()
 }
 
-impl Help {
+impl AskScreen {
     pub(super) fn changes(&self, i: usize, c: &SinceYesterday, cx: &mut Context<Self>) -> Div {
         let Told { first, rest, settings } = told(c.changes.changes.iter());
         let (open, line) = self.fold(i, format!("Everything else ({})", rest.len()), Fold::MoreChanges, cx);
@@ -137,12 +137,12 @@ impl Help {
                 )
         };
         let lines = || div().flex().flex_col().gap(rem_px(2.)).mx(rem_px(-6.));
-        let first_lines = first.iter().take(SHOWN).enumerate().map(|c| row(c, "help-change"));
+        let first_lines = first.iter().take(SHOWN).enumerate().map(|c| row(c, "ask-change"));
         let first_lines = (!first.is_empty()).then(|| part(FIRST, cx).child(lines().children(first_lines)));
         let settings = settings_said(settings).map(|text| bullet(text, cx));
         let hidden = rest.len().saturating_sub(SHOWN);
         let rest = (!rest.is_empty()).then(|| {
-            let whole = lines().children(rest.iter().take(SHOWN).enumerate().map(|c| row(c, "help-change-more")));
+            let whole = lines().children(rest.iter().take(SHOWN).enumerate().map(|c| row(c, "ask-change-more")));
             let whole = part(rest_title(first.is_empty()), cx)
                 .child(whole)
                 .when(hidden > 0, |d| {

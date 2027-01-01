@@ -11,7 +11,7 @@ use gpui_kit_assets::IconName;
 use super::cards::{self, Part, detail, more_after};
 use super::page::{Text, bubble};
 use super::written::looked_again;
-use super::{Help, Open};
+use super::{AskScreen, Open};
 use crate::charts::format;
 use crate::data::agent::State as Went;
 use crate::data::assist::{Body, CardState, Item, Matter, Notice, State, StepItem};
@@ -58,7 +58,7 @@ pub(super) fn drawn(block: Option<(Kind, String)>) -> AnyElement {
     div().children(block).into_any_element()
 }
 
-impl Help {
+impl AskScreen {
     pub(super) fn words(&self, key: u64, n: usize, cx: &Context<Self>) -> AnyElement {
         let talking = self.assistant.read(cx).talking.as_ref();
         let text = talking.and_then(|t| match &t.item(key)?.body {
@@ -212,7 +212,7 @@ impl Help {
         };
         let line = line
             .child(Icon::new(chevron).xsmall().flex_shrink_0().text_color(t.text_tertiary))
-            .id(SharedString::from(format!("help-line-{key:?}")))
+            .id(SharedString::from(format!("ask-line-{key:?}")))
             .role(Role::Button)
             .aria_label(spoken)
             .aria_expanded(open)
@@ -299,11 +299,11 @@ impl Help {
         };
         let mut buttons = vec![];
         if told.matter == Matter::Limit && last && idle {
-            let end = button("help-limit-end", "End the talk", cx)
+            let end = button("ask-limit-end", "End the talk", cx)
                 .on_click(cx.listener(|this, _, _, cx| this.end(cx)))
                 .into_any_element();
-            let go_on = labelled(Button::new("help-go-on").small().primary(), "Go on", cx)
-                .debug_selector(|| "help-go-on".into())
+            let go_on = labelled(Button::new("ask-go-on").small().primary(), "Go on", cx)
+                .debug_selector(|| "ask-go-on".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.assistant.update(cx, |a, cx| a.go_on(cx));
                 }))
@@ -378,23 +378,23 @@ impl Help {
                 _ => "Start again",
             };
             let start = if main {
-                labelled(Button::new("help-restart").small().primary(), again, cx)
+                labelled(Button::new("ask-restart").small().primary(), again, cx)
             } else {
-                button("help-restart", again, cx)
+                button("ask-restart", again, cx)
             };
             let start = start
-                .debug_selector(|| "help-restart".into())
+                .debug_selector(|| "ask-restart".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.assistant.update(cx, |a, cx| a.again(cx));
                 }));
             let copy = || {
-                button("help-report", "Copy report", cx)
+                button("ask-report", "Copy report", cx)
                     .icon(Icon::new(IconName::Copy))
                     .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)))
             };
-            let new = button("help-new-after", "New question", cx)
-                .on_click(cx.listener(|this, _, _, cx| this.start_over(cx)));
-            let forget = button("help-forget", "Not now", cx).on_click(cx.listener(|this, _, _, cx| {
+            let new =
+                button("ask-new-after", "New question", cx).on_click(cx.listener(|this, _, _, cx| this.start_over(cx)));
+            let forget = button("ask-forget", "Not now", cx).on_click(cx.listener(|this, _, _, cx| {
                 this.assistant.update(cx, |a, cx| a.make_room(cx));
             }));
             buttons = match matter {
@@ -431,11 +431,11 @@ impl Help {
             )
         });
         let card = mark(name, 16., cx);
-        let end = action("help-end", IconName::CircleStop, "End the talk")
-            .debug_selector(|| "help-end".into())
+        let end = action("ask-end", IconName::CircleStop, "End the talk")
+            .debug_selector(|| "ask-end".into())
             .on_click(cx.listener(|this, _, _, cx| this.end(cx)));
-        let there = action("help-elsewhere", IconName::ArrowRight, "Show it")
-            .debug_selector(|| "help-elsewhere".into())
+        let there = action("ask-elsewhere", IconName::ArrowRight, "Show it")
+            .debug_selector(|| "ask-elsewhere".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.wants_keys = true;
                 this.assistant.update(cx, |a, cx| {
@@ -530,9 +530,9 @@ impl Help {
         let empty = field.read(cx).value().trim().is_empty();
         let ready = files.is_some_and(|files| files.is_ok_and(|files| !empty || !files.is_empty()));
         let stop = talking.working().then(|| {
-            button("help-stop", "Stop", cx)
+            button("ask-stop", "Stop", cx)
                 .icon(Icon::new(IconName::CircleStop))
-                .debug_selector(|| "help-stop".into())
+                .debug_selector(|| "ask-stop".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.assistant.update(cx, |a, cx| a.change(|assist| assist.stop(), cx));
                 }))
@@ -541,14 +541,14 @@ impl Help {
             let text = format!("{}: {}", n.title, n.text);
             note(IconName::Info, Some(t.orange), text, cx).pb(rem_px(8.))
         });
-        let send = labelled(Button::new("help-say").small().primary(), "Send", cx)
-            .debug_selector(|| "help-say".into())
+        let send = labelled(Button::new("ask-say").small().primary(), "Send", cx)
+            .debug_selector(|| "ask-say".into())
             .disabled(!ready)
             .on_click(cx.listener(|this, _, _, cx| this.say(cx)));
         let text = tab_leaves(div())
             .flex_1()
             .min_w_0()
-            .debug_selector(|| "help-write".into())
+            .debug_selector(|| "ask-write".into())
             .child(
                 Textarea::new(field)
                     .appearance(false)

@@ -181,28 +181,28 @@ impl Request {
             }
             Self::Open(Screen::Explorer) => (Tab::Explorer, None),
             Self::Open(Screen::Port(port)) => (Tab::Network, Some(Subject::Port(port))),
-            Self::Ask(About::Nothing) => (Tab::Help, None),
-            Self::Ask(About::Question(text)) => (Tab::Help, Some(Subject::Question(text.as_str().to_owned()))),
-            Self::Ask(About::Output(text)) => (Tab::Help, Some(Subject::Output(text.as_str().to_owned()))),
-            Self::Ask(About::Unit { name, user }) => (Tab::Help, Some(Subject::Unit { name: name.0, user })),
+            Self::Ask(About::Nothing) => (Tab::Ask, None),
+            Self::Ask(About::Question(text)) => (Tab::Ask, Some(Subject::Question(text.as_str().to_owned()))),
+            Self::Ask(About::Output(text)) => (Tab::Ask, Some(Subject::Output(text.as_str().to_owned()))),
+            Self::Ask(About::Unit { name, user }) => (Tab::Ask, Some(Subject::Unit { name: name.0, user })),
             Self::Ask(About::Process { pid, start_time }) => {
                 let comm = fs::read(format!("/proc/{pid}/comm"))
                     .ok()
                     .map(|name| clean(name.trim_ascii_end()));
                 let comm = comm.unwrap_or_else(|| format!("process {pid}"));
                 let instance = Some((pid, start_time));
-                (Tab::Help, Some(Subject::Process { comm, instance }))
+                (Tab::Ask, Some(Subject::Process { comm, instance }))
             }
             Self::Ask(About::Event { kind, key }) => {
                 let found = History::open(history).and_then(|h| events::one(&h, kind.name(), &key.0));
                 match found {
                     Ok(Some(event)) => {
                         at_us = Some(event.t_us());
-                        (Tab::Help, Some(Subject::Event(event.summary.to_string().into())))
+                        (Tab::Ask, Some(Subject::Event(event.summary.to_string().into())))
                     }
                     _ => {
                         missing = Some(GONE);
-                        (Tab::Help, None)
+                        (Tab::Ask, None)
                     }
                 }
             }
@@ -465,7 +465,7 @@ mod tests {
             comm: format!("process {}", u32::MAX),
             instance: Some((u32::MAX, start_time)),
         };
-        assert_eq!((tab, link), (Tab::Help, subject.into()));
+        assert_eq!((tab, link), (Tab::Ask, subject.into()));
     }
 
     fn about(json: &str) -> Result<Request, serde_json::Error> {
@@ -533,7 +533,7 @@ mod tests {
         };
         let found = |at: u64, summary: &str| {
             let subject = Subject::Event(Text::of(summary).unwrap());
-            (Some((Tab::Help, Link::about(subject, at * 1_000_000))), None)
+            (Some((Tab::Ask, Link::about(subject, at * 1_000_000))), None)
         };
         assert_eq!(
             ask(EventKind::Crash, "c"),
@@ -542,7 +542,7 @@ mod tests {
         );
         assert_eq!(ask(EventKind::BootEnd, "b"), found(190, "Ended without shutdown"));
         assert_eq!(ask(EventKind::Port, "p"), found(20, "web opened TCP port 80"));
-        let empty = (Some((Tab::Help, Link::default())), Some(GONE));
+        let empty = (Some((Tab::Ask, Link::default())), Some(GONE));
         assert_eq!(ask(EventKind::Crash, "deleted"), empty);
         assert_eq!(ask(EventKind::Oom, "c"), empty, "another kind with that key");
         let key = EventKey::try_from("c".to_owned()).unwrap();

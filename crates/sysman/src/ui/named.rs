@@ -73,8 +73,8 @@ fn the_screens_without_readings(cx: &mut TestAppContext) {
         (Tab::Disk, View::Find, "Choose the folder"),
         (Tab::Gpu, View::Main, "GPU"),
         (Tab::Energy, View::Main, "Energy"),
-        (Tab::Help, View::Findings, "Peak memory"),
-        (Tab::Help, View::Cases, "Cases"),
+        (Tab::Ask, View::Findings, "Peak memory"),
+        (Tab::Ask, View::Cases, "Cases"),
     ] {
         cx.update(|_, cx| navigate(tab, view, Link::default(), cx));
         settle(cx);

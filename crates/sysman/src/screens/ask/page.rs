@@ -13,7 +13,7 @@ use gpui_kit_assets::IconName;
 use super::Asked;
 use super::assistant::Talking;
 use super::flow::{EVERY, Flow};
-use super::{COLUMN, Help, Question, SAID, earlier, question};
+use super::{AskScreen, COLUMN, Question, SAID, earlier, question};
 use crate::data::asks::By;
 use crate::data::assist::{Body, CardState, Item};
 use crate::data::logs::now_us;
@@ -181,7 +181,7 @@ pub(super) fn column(cx: &App) -> Div {
         .px(theme(cx).page_padding)
 }
 
-impl Help {
+impl AskScreen {
     /// Lets what is written at the moment flow in, and draws again only while some of it waits.
     fn flow(&mut self, cx: &mut Context<Self>) {
         let at_once = cx.reduce_motion() || resting(cx);
@@ -393,11 +393,11 @@ impl Help {
     }
 
     fn copy_answer(&self, i: usize, cx: &Context<Self>) -> Div {
-        let copy = named(Button::new("help-copy-answer"), "Copy the answer")
+        let copy = named(Button::new("ask-copy-answer"), "Copy the answer")
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Copy).text_color(theme(cx).text_secondary))
-            .debug_selector(|| "help-copy-answer".into())
+            .debug_selector(|| "ask-copy-answer".into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let text = this.answer_before(i, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -454,7 +454,7 @@ impl Help {
             .when(last, |d| d.pb(rem_px(20.)))
             .children(who)
             .child(inner);
-        div().id(("help-row", i)).child(said).into_any_element()
+        div().id(("ask-row", i)).child(said).into_any_element()
     }
 
     fn is_question(&self, row: &Row, cx: &App) -> bool {
@@ -510,7 +510,7 @@ pub(super) fn bubble(text: String, at_us: u64, files: Option<Div>, cx: &App) -> 
     let t = theme(cx);
     let text = (!text.is_empty()).then(|| {
         div()
-            .id("help-said")
+            .id("ask-said")
             .max_w_full()
             .max_h(rem_px(SAID))
             .overflow_y_scroll()
@@ -518,11 +518,11 @@ pub(super) fn bubble(text: String, at_us: u64, files: Option<Div>, cx: &App) -> 
             .py(rem_px(9.))
             .rounded(t.panel_radius)
             .bg(t.blue.opacity(0.16))
-            .child(prose::words("help-own", text))
+            .child(prose::words("ask-own", text))
     });
     let when = question::when(at_us, now_us());
     let time = div()
-        .id("help-when")
+        .id("ask-when")
         .role(Role::Label)
         .aria_label(format!("You, {when}"))
         .text_size(t.caption)

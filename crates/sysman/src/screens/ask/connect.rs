@@ -2,7 +2,7 @@ use gpui::{AnyElement, Context, Div, InteractiveElement, ParentElement, Styled, 
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::Help;
+use super::AskScreen;
 use crate::data::agent::need::State;
 use crate::ui::assistants::{press, steps};
 use crate::ui::settings;
@@ -10,7 +10,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::text::body_said;
 
-impl Help {
+impl AskScreen {
     /// `as_step`: among the steps below an answer, which have no icons.
     pub(super) fn way_to_one(
         &self,

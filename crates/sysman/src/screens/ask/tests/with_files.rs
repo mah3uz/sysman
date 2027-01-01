@@ -50,15 +50,15 @@ impl Scene<'_> {
 
     fn talks<'a>(manner: &'static str, cx: &'a mut TestAppContext) -> Scene<'a> {
         let mut scene = Scene::new(manner, cx);
-        click("help-continue", scene.cx);
-        click("help-send-first", scene.cx);
+        click("ask-continue", scene.cx);
+        click("ask-send-first", scene.cx);
         scene.idle();
         scene
     }
 
     fn press_tile(&mut self, n: usize, what: &str) {
         let key = self.assistant.read_with(self.cx, |a, _| a.tray.entries[n].key);
-        let name: &'static str = format!("help-file{what}-{key}").leak();
+        let name: &'static str = format!("ask-file{what}-{key}").leak();
         click(name, self.cx);
     }
 }
@@ -72,7 +72,7 @@ fn mark(text: &str) -> String {
 #[gpui::test]
 fn what_is_shown_is_what_is_sent_and_nothing_is_sent_by_adding_it(cx: &mut TestAppContext) {
     let mut scene = Scene::new("echo with pictures", cx);
-    click("help-continue", scene.cx);
+    click("ask-continue", scene.cx);
     scene.add(vec![picture("screen.png"), log("app.log")]);
     assert_eq!(scene.tray(), ["screen.png", "app.log"]);
     scene.pass(LONGEST);
@@ -94,7 +94,7 @@ fn what_is_shown_is_what_is_sent_and_nothing_is_sent_by_adding_it(cx: &mut TestA
     scene.cx.simulate_keystrokes("escape");
     wait(scene.cx);
 
-    click("help-send-first", scene.cx);
+    click("ask-send-first", scene.cx);
     scene.idle();
     let heard = scene.heard();
     assert_eq!(heard.len(), 1);
@@ -117,7 +117,7 @@ fn what_was_taken_out_is_not_sent_and_the_talk_shows_what_was(cx: &mut TestAppCo
     scene.press_tile(0, "-remove");
     assert_eq!(scene.tray(), ["app.log"]);
     scene.write("look");
-    click("help-say", scene.cx);
+    click("ask-say", scene.cx);
     scene.idle();
     let heard = scene.heard();
     let last = heard.last().unwrap();
@@ -135,13 +135,13 @@ fn a_stop_gives_back_the_words_and_the_files_and_they_are_sent_once(cx: &mut Tes
     let mut scene = Scene::command(COMMAND, cx);
     scene.write("Look at the cable too");
     scene.add(vec![log("app.log")]);
-    click("help-say", scene.cx);
+    click("ask-say", scene.cx);
     assert!(
         scene.tray().is_empty() && scene.written().is_empty(),
         "it waits to be sent"
     );
     scene.add(vec![log("later.log")]);
-    click("help-stop", scene.cx);
+    click("ask-stop", scene.cx);
     scene.idle();
     assert_eq!(scene.written(), "Look at the cable too");
     assert_eq!(scene.tray(), ["app.log", "later.log"], "a file of the user is lost");
@@ -157,12 +157,12 @@ fn a_stop_gives_back_the_words_and_the_files_and_they_are_sent_once(cx: &mut Tes
 #[gpui::test]
 fn a_first_message_that_failed_is_offered_once_with_its_files(cx: &mut TestAppContext) {
     let mut scene = Scene::new("crash", cx);
-    click("help-continue", scene.cx);
+    click("ask-continue", scene.cx);
     scene.add(vec![log("app.log")]);
-    click("help-send-first", scene.cx);
+    click("ask-send-first", scene.cx);
     scene.until(|a| a.talking.as_ref().unwrap().ending().is_some());
     assert_eq!(scene.tray(), ["app.log"]);
-    click("help-restart", scene.cx);
+    click("ask-restart", scene.cx);
     assert_eq!(scene.tray(), ["app.log"], "the same file would be sent twice");
     assert_eq!(scene.written(), "", "the first message would be sent twice");
 }
@@ -177,13 +177,13 @@ fn who_can_not_see_gets_no_picture_and_only_the_user_takes_it_out(cx: &mut TestA
     assert!(said.iter().any(|n| n == tile), "{said:?}");
     assert!(scene.heard().len() == 1, "it is said before anything is sent");
     scene.write("what is this?");
-    click("help-say", scene.cx);
+    click("ask-say", scene.cx);
     scene.idle();
     let heard = scene.heard();
     let last = heard.last().unwrap();
     assert!(last.contains("app.log") && !last.contains("\"image\"") && !last.contains("screen.png"));
     assert_eq!(scene.tray(), ["screen.png"]);
-    click("help-say", scene.cx);
+    click("ask-say", scene.cx);
     assert_eq!(
         scene.heard().len(),
         heard.len(),
@@ -194,14 +194,14 @@ fn who_can_not_see_gets_no_picture_and_only_the_user_takes_it_out(cx: &mut TestA
 #[gpui::test]
 fn a_picture_for_a_first_message_comes_back_when_nobody_can_see_it(cx: &mut TestAppContext) {
     let mut scene = Scene::new("echo", cx);
-    click("help-continue", scene.cx);
+    click("ask-continue", scene.cx);
     scene.add(vec![picture("screen.png")]);
     let said = announced(&met(scene.cx)).join(" ");
     assert!(
         said.contains("only once Marlo runs whether it looks at pictures"),
         "{said}"
     );
-    click("help-send-first", scene.cx);
+    click("ask-send-first", scene.cx);
     scene.until(|a| !a.tray.entries.is_empty());
     assert_eq!(scene.tray(), ["screen.png"]);
     assert!(scene.heard().is_empty() && scene.written().starts_with("The question"));
@@ -214,7 +214,7 @@ fn text_is_pasted_as_text_and_a_picture_or_a_file_beside_it(cx: &mut TestAppCont
     fs::write(&file, LOG).unwrap();
     let paste = |item: ClipboardItem, scene: &mut Scene| {
         scene.cx.write_to_clipboard(item);
-        let field = help(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
+        let field = ask_screen(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
         scene.cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
         scene.cx.simulate_keystrokes("ctrl-v");
         draw(scene.cx);
@@ -223,7 +223,7 @@ fn text_is_pasted_as_text_and_a_picture_or_a_file_beside_it(cx: &mut TestAppCont
     paste(ClipboardItem::new_string(words.clone()), &mut scene);
     assert_eq!(scene.written(), words, "even the name of a file is only text");
     assert!(scene.tray().is_empty());
-    click("help-add-named", scene.cx);
+    click("ask-add-named", scene.cx);
     assert_eq!(scene.tray(), ["app.log"], "a file manager copies a file as its name");
     scene.press_tile(0, "-remove");
     for _ in 0..2 {
@@ -330,14 +330,14 @@ fn files_can_be_dropped_anywhere_on_the_page(cx: &mut TestAppContext) {
 fn delete_takes_a_tile_out_and_the_focus_goes_to_its_neighbour(cx: &mut TestAppContext) {
     let mut scene = Scene::talks("echo with pictures", cx);
     scene.add(vec![log("a.log"), log("b.log"), log("c.log")]);
-    let help = help(&scene.shell, scene.cx);
+    let screen = ask_screen(&scene.shell, scene.cx);
     let on = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
-            let help = help.read(cx);
-            if help.writing.as_ref().unwrap().focus_handle(cx).is_focused(window) {
+            let screen = screen.read(cx);
+            if screen.writing.as_ref().unwrap().focus_handle(cx).is_focused(window) {
                 return "the field".to_owned();
             }
-            let tiles = help.assistant.read(cx).tray.entries.iter();
+            let tiles = screen.assistant.read(cx).tray.entries.iter();
             let tile = tiles.into_iter().find(|e| e.focus.is_focused(window));
             tile.map_or_else(String::new, |e| e.name.clone())
         })
@@ -373,8 +373,8 @@ fn without_an_assistant_it_is_said_that_only_words_help(cx: &mut TestAppContext)
     ask_about(&[SOUND]);
     let (shell, cx) = test_window(cx);
     open(Link::default(), cx);
-    let help = help(&shell, cx);
-    help.update(cx, |help, cx| help.take_in(vec![picture("screen.png")], cx));
+    let screen = ask_screen(&shell, cx);
+    screen.update(cx, |screen, cx| screen.take_in(vec![picture("screen.png")], cx));
     draw(cx);
     let said = announced(&met(cx)).join(" ");
     assert!(said.contains("Only an assistant can look at files"), "{said}");
@@ -396,7 +396,7 @@ impl Portal for Desktop {
 fn a_screenshot_is_offered_only_where_the_desktop_takes_one_and_is_added_not_sent(cx: &mut TestAppContext) {
     let mut scene = Scene::talks("echo with pictures", cx);
     assert!(
-        scene.cx.debug_bounds("help-screenshot").is_none(),
+        scene.cx.debug_bounds("ask-screenshot").is_none(),
         "no desktop here takes one"
     );
     let file = scene.folder.join("Shot.png");
@@ -407,7 +407,7 @@ fn a_screenshot_is_offered_only_where_the_desktop_takes_one_and_is_added_not_sen
     });
     draw(scene.cx);
     let said = scene.heard().len();
-    click("help-screenshot", scene.cx);
+    click("ask-screenshot", scene.cx);
     scene.until(|a| !a.shooting());
     assert_eq!(scene.tray(), ["Shot.png"]);
     assert!(scene.heard().len() == said && file.exists());
