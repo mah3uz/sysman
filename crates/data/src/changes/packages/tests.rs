@@ -362,7 +362,7 @@ fn an_image_based_system_is_not_judged_by_the_dates_inside_its_image() {
     assert_eq!(unread.len(), 1);
 }
 
-fn dnf4(root: &Path) {
+pub(crate) fn dnf4(root: &Path) {
     let path = root.join("var/lib/dnf/history.sqlite");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let t = us("2026-03-03T09:00:00Z") / 1_000_000;
@@ -411,7 +411,7 @@ fn dnf4_history_pairs_the_version_that_left_with_the_one_that_came() {
     assert_eq!(unread, Vec::<String>::new());
 }
 
-fn dnf5(root: &Path) {
+pub(crate) fn dnf5(root: &Path) {
     let path = root.join("usr/lib/sysimage/libdnf5/transaction_history.sqlite");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let t = us("2026-03-03T09:00:00Z") / 1_000_000;

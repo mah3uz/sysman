@@ -6,12 +6,11 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, params};
 
-use super::change;
-use crate::changes::{Change, PackageChange, Range, Source, When};
+use super::{Action, Change, Manager, Transaction};
 
 const MAX_ROWS: usize = 20_000;
 
-pub(super) const HISTORIES: [(&str, &str); 2] = [
+pub const HISTORIES: [(&str, &str); 2] = [
     (
         "usr/lib/sysimage/libdnf5/transaction_history.sqlite",
         "SELECT t.id, t.dt_begin, coalesce(t.dt_end, t.dt_begin), a.name, n.name, r.epoch, r.version, r.release, h.name
@@ -33,39 +32,40 @@ pub(super) const HISTORIES: [(&str, &str); 2] = [
     ),
 ];
 
-pub(super) struct Found {
-    pub changes: Vec<Change>,
+pub struct Found {
+    pub transactions: Vec<Transaction>,
     pub first_us: Option<u64>,
     pub cut: bool,
 }
 
 struct Row {
     transaction: i64,
-    when: When,
+    start_us: u64,
+    end_us: u64,
     action: String,
     name: String,
     version: String,
     arch: String,
 }
 
-pub(super) fn read(path: &Path, sql: &str, range: Range) -> Result<Option<Found>, String> {
+pub fn read(path: &Path, sql: &str, from_us: u64, to_us: u64) -> Result<Option<Found>, String> {
     match fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
         Ok(_) => {}
     }
-    let found = query(path, "mode=ro", sql, range).or_else(|e| {
+    let found = query(path, "mode=ro", sql, from_us, to_us).or_else(|e| {
         let log = fs::metadata(format!("{}-wal", path.display()));
         // without its log a database can be read as it stands; beside one, the newest changes would be missing
         if log.is_ok_and(|m| m.len() > 0) {
             return Err(e);
         }
-        query(path, "immutable=1", sql, range)
+        query(path, "immutable=1", sql, from_us, to_us)
     });
     found.map(Some).map_err(|e| e.to_string())
 }
 
-fn query(path: &Path, how: &str, sql: &str, range: Range) -> rusqlite::Result<Found> {
+fn query(path: &Path, how: &str, sql: &str, from_us: u64, to_us: u64) -> rusqlite::Result<Found> {
     let escaped = path
         .to_string_lossy()
         .replace('%', "%25")
@@ -78,8 +78,8 @@ fn query(path: &Path, how: &str, sql: &str, range: Range) -> rusqlite::Result<Fo
     let first: Option<i64> = conn.query_row("SELECT min(dt_begin) FROM trans", [], |r| r.get(0))?;
     let mut statement = conn.prepare(sql)?;
     let limits = params![
-        (range.from / 1_000_000) as i64,
-        (range.to / 1_000_000) as i64,
+        (from_us / 1_000_000) as i64,
+        (to_us / 1_000_000) as i64,
         MAX_ROWS as i64
     ];
     let rows: Vec<Row> = statement
@@ -88,7 +88,8 @@ fn query(path: &Path, how: &str, sql: &str, range: Range) -> rusqlite::Result<Fo
             let epoch = if epoch > 0 { format!("{epoch}:") } else { String::new() };
             Ok(Row {
                 transaction: r.get(0)?,
-                when: When::between(us(r.get(1)?), us(r.get(2)?)),
+                start_us: us(r.get(1)?),
+                end_us: us(r.get(2)?),
                 action: r.get(3)?,
                 name: r.get(4)?,
                 version: format!("{epoch}{version}-{release}"),
@@ -98,44 +99,62 @@ fn query(path: &Path, how: &str, sql: &str, range: Range) -> rusqlite::Result<Fo
         .collect::<Result<_, _>>()?;
     Ok(Found {
         cut: rows.len() == MAX_ROWS,
-        changes: pair(&rows),
+        transactions: pair(&rows),
         first_us: first.map(us),
     })
 }
 
-fn pair(rows: &[Row]) -> Vec<Change> {
+fn pair(rows: &[Row]) -> Vec<Transaction> {
     let mut replaced: HashMap<(i64, &str, &str), &Row> = rows
         .iter()
         .filter(|r| r.action == "Replaced")
         .map(|r| ((r.transaction, r.name.as_str(), r.arch.as_str()), r))
         .collect();
-    let mut out = Vec::new();
+    let mut out: Vec<(i64, Transaction)> = Vec::new();
     for r in rows {
-        let what = match r.action.as_str() {
-            "Install" => PackageChange::Installed,
-            "Upgrade" => PackageChange::Upgraded,
-            "Downgrade" => PackageChange::Downgraded,
-            "Reinstall" => PackageChange::Reinstalled,
-            "Remove" => PackageChange::Removed,
+        let action = match r.action.as_str() {
+            "Install" => Action::Installed,
+            "Upgrade" => Action::Upgraded,
+            "Downgrade" => Action::Downgraded,
+            "Reinstall" => Action::Reinstalled,
+            "Remove" => Action::Removed,
             _ => continue,
         };
-        let new = change(r.when, what, &r.name, Source::DnfHistory);
-        out.push(if what == PackageChange::Removed {
-            new.versions(Some(&r.version), None)
+        let version = Some(r.version.clone());
+        let (old, new) = if action == Action::Removed {
+            (version, None)
         } else {
             let old = replaced.remove(&(r.transaction, r.name.as_str(), r.arch.as_str()));
-            new.versions(old.map(|o| o.version.as_str()), Some(&r.version))
+            (old.map(|o| o.version.clone()), version)
+        };
+        transaction(&mut out, r).changes.push(Change {
+            action,
+            name: r.name.clone(),
+            old,
+            new,
         });
     }
     for r in replaced.into_values() {
-        let renamed_arch = |c: &&mut Change| c.when == r.when && c.name == r.name && c.before.is_none();
-        match out.iter_mut().find(renamed_arch) {
-            Some(new) => new.before = Some(r.version.clone()),
-            None => {
-                let gone = change(r.when, PackageChange::Removed, &r.name, Source::DnfHistory);
-                out.push(gone.versions(Some(&r.version), None));
-            }
+        let tx = transaction(&mut out, r);
+        match tx.changes.iter_mut().find(|c| c.name == r.name && c.old.is_none()) {
+            Some(new) => new.old = Some(r.version.clone()),
+            None => tx.changes.push(Change {
+                action: Action::Removed,
+                name: r.name.clone(),
+                old: Some(r.version.clone()),
+                new: None,
+            }),
         }
     }
-    out
+    out.into_iter().map(|(_, t)| t).collect()
+}
+
+fn transaction<'a>(out: &'a mut Vec<(i64, Transaction)>, r: &Row) -> &'a mut Transaction {
+    let at = out.iter().rposition(|(id, _)| *id == r.transaction).unwrap_or_else(|| {
+        let mut tx = Transaction::new(Manager::Dnf, r.start_us);
+        tx.end_us = r.end_us.max(r.start_us);
+        out.push((r.transaction, tx));
+        out.len() - 1
+    });
+    &mut out[at].1
 }

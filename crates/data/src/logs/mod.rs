@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use journal::packages::dnf;
 use journal::reader::{self, Access, Backend, Journal};
 
 pub use accounts::{People, group_name, is_user, user_id, user_name};
@@ -131,7 +132,12 @@ fn crash_reports() -> bool {
 
 fn unread_packages() -> Option<&'static str> {
     let read = ["/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log"];
-    if read.iter().any(|p| Path::new(p).exists()) {
+    let rpm = dnf::HISTORIES.map(|(path, _)| Path::new("/").join(path));
+    let opens = |p: &Path| std::fs::File::open(p).is_ok();
+    if read.iter().any(|p| Path::new(p).exists())
+        || rpm.iter().any(|p| opens(p))
+        || opens(Path::new("/var/log/zypp/history"))
+    {
         return None;
     }
     [("dnf", "/usr/bin/dnf"), ("zypper", "/usr/bin/zypper")]

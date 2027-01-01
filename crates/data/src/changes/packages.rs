@@ -1,19 +1,15 @@
-mod dnf;
 mod owned;
 mod role;
-mod version;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use journal::Entry;
-use journal::packages::{self as logs, Action, Manager, Transaction};
+use journal::packages::{self as logs, Action, Manager, Transaction, Zypp, dnf, order};
 use journal::reader::{Fields, Filter, Seek as To};
 
 use super::run::{Limited, OUTPUT_LIMIT};
@@ -24,7 +20,6 @@ use crate::systemd::Runner;
 
 pub(super) use owned::explain;
 pub(super) use role::of as role;
-use version::order;
 
 // Newest lines are kept, so a log over this loses only its oldest.
 const LOG_LIMIT: u64 = OUTPUT_LIMIT / 2;
@@ -144,7 +139,7 @@ impl Reading<'_> {
         }
         let mut read = false;
         for (path, sql) in dnf::HISTORIES {
-            match dnf::read(&self.root.join(path), sql, self.range) {
+            match dnf::read(&self.root.join(path), sql, self.range.from, self.range.to) {
                 Ok(None) => {}
                 Ok(Some(history)) => {
                     read = true;
@@ -155,7 +150,13 @@ impl Reading<'_> {
                         self.unread
                             .push("dnf's history begins after the start of this time".into());
                     }
-                    for change in history.changes {
+                    let changes = history.transactions.iter().flat_map(|t| {
+                        let when = When::between(t.start_us, t.end_us);
+                        t.changes
+                            .iter()
+                            .map(move |c| from_log(c, when, Source::DnfHistory, false))
+                    });
+                    for change in changes {
                         let known = self.found.iter().any(|c| {
                             (&c.name, &c.after, c.kind) == (&change.name, &change.after, change.kind)
                                 && c.when.touches(change.when.from_us, change.when.to_us)
@@ -171,11 +172,15 @@ impl Reading<'_> {
         let zypp = self.parts("var/log/zypp", "history");
         if zypp.seen && !zypp.denied {
             read = true;
-            let (changes, first) = parse_zypp(&zypp.texts, self.tz);
+            let (lines, first) = logs::zypp_lines(&zypp.texts, self.tz);
             self.begins("zypper's log", &zypp, first);
             let range = self.range;
+            let changes = lines.into_iter().filter_map(|(us, line)| match line {
+                Zypp::Change(c) => Some(from_log(&c, When::at(us), Source::ZyppLog, false)),
+                Zypp::Command(_) => None,
+            });
             self.found
-                .extend(changes.into_iter().filter(|c| c.when.touches(range.from, range.to)));
+                .extend(changes.filter(|c| c.when.touches(range.from, range.to)));
         }
         if !read {
             self.rpm_times();
@@ -323,6 +328,8 @@ fn change(when: When, what: PackageChange, name: &str, source: Source) -> Change
 fn from_log(c: &logs::Change, when: When, source: Source, dpkg: bool) -> Change {
     let (old, new) = (c.old.as_deref(), c.new.as_deref());
     let what = match c.action {
+        // zypper writes "install" for an upgrade too, and the log may not reach the version before
+        Action::Installed if source == Source::ZyppLog => PackageChange::InstalledOrUpgraded,
         Action::Installed => PackageChange::Installed,
         // dpkg writes "upgrade" for a downgrade too
         Action::Upgraded if dpkg => between(old, new),
@@ -341,41 +348,6 @@ fn between(old: Option<&str>, new: Option<&str>) -> PackageChange {
         Some(Ordering::Greater) => PackageChange::Upgraded,
         None => PackageChange::InstalledOrUpgraded,
     }
-}
-
-fn parse_zypp(texts: &[String], tz: &TimeZone) -> (Vec<Change>, Option<u64>) {
-    let mut have: HashMap<String, String> = HashMap::new();
-    let mut out = Vec::new();
-    let mut first = None;
-    for line in texts.iter().flat_map(|t| t.lines()) {
-        let fields: Vec<&str> = line.split('|').collect();
-        let [date, action, rest @ ..] = &fields[..] else {
-            continue;
-        };
-        let when = date.parse::<DateTime>().ok().and_then(|d| tz.to_timestamp(d).ok());
-        let Some(us) = when.and_then(|t| u64::try_from(t.as_microsecond()).ok()) else {
-            continue;
-        };
-        first = Some(first.map_or(us, |f: u64| f.min(us)));
-        let [name, version, arch, ..] = rest else {
-            continue;
-        };
-        let key = format!("{name}.{arch}");
-        let at = When::at(us);
-        match action.trim() {
-            "install" => {
-                let old = have.insert(key, (*version).to_owned());
-                let what = between(old.as_deref(), Some(version));
-                out.push(change(at, what, name, Source::ZyppLog).versions(old.as_deref(), Some(version)));
-            }
-            "remove" => {
-                have.remove(&key);
-                out.push(change(at, PackageChange::Removed, name, Source::ZyppLog).versions(Some(version), None));
-            }
-            _ => {}
-        }
-    }
-    (out, first)
 }
 
 fn parse_rpm_times(text: &str, range: Range) -> Vec<Change> {
@@ -470,4 +442,4 @@ fn spans(changes: &[Change]) -> Vec<(u64, u64)> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
