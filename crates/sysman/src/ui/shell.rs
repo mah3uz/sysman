@@ -1435,6 +1435,7 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
 pub(crate) fn test_window(cx: &mut gpui::TestAppContext) -> (Entity<Shell>, &mut gpui::VisualTestContext) {
     let shell = cx.update(|cx| {
         gpui_component::init(cx);
+        cx.set_reduce_motion(true);
         theme::install(Appearance::Dark, TextSize::default(), cx);
         crate::ui::actions::install(cx);
         cx.new(|cx| Shell::new(None, cx))
@@ -1476,6 +1477,20 @@ mod tests {
         let all = crate::ui::widgets::met(cx);
         let found = all.iter().find(|e| e.label() == Some(label));
         found.map(|e| e.bounds().center())
+    }
+
+    // A dialog slides in by the real clock, so a click of a test could miss a button that moved on.
+    #[gpui::test]
+    fn what_a_test_finds_in_a_dialog_stays_where_it_is(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.update(|_, cx| crate::ui::settings::open_storage(cx));
+        cx.run_until_parked();
+        let found = at("Close", cx);
+        assert!(found.is_some());
+        std::thread::sleep(*gpui_component::dialog::ANIMATION_DURATION);
+        cx.update(|window, _| window.refresh());
+        settle(cx);
+        assert_eq!(at("Close", cx), found);
     }
 
     // Nothing would tell the user that what they ask is kept again.
