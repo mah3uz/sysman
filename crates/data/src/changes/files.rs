@@ -355,7 +355,7 @@ fn leads_out(link: &Path, root: &Path) -> bool {
         .is_ok_and(|to| to.components().any(|c| c == Component::ParentDir) || to.is_absolute() && !to.starts_with(root))
 }
 
-fn of_the_system(link: &Path) -> bool {
+pub(super) fn of_the_system(link: &Path) -> bool {
     fs::read_link(link).is_ok_and(|to| to.starts_with("/nix/store") || to.starts_with("/etc/static"))
 }
 

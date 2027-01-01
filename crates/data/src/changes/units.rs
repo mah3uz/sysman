@@ -21,7 +21,7 @@ const MAX_UNITS: usize = 200;
 const SAME_US: u64 = 2_000_000;
 
 pub(super) fn load_links(out: &mut Changes, range: Range, _: &Stop) {
-    let (found, unread) = links(&roots(), range);
+    let (found, unread) = links(&roots(), range, Path::new("/etc/NIXOS").exists());
     if found.iter().any(|c| c.source == Source::SnapLinks) || Path::new("/var/lib/snapd/snaps").is_dir() {
         out.check(
             Subject::Snap,
@@ -64,10 +64,11 @@ fn roots() -> [(PathBuf, bool); 3] {
     ]
 }
 
-fn links(roots: &[(PathBuf, bool)], range: Range) -> (Vec<Change>, Vec<String>) {
+fn links(roots: &[(PathBuf, bool)], range: Range, nixos: bool) -> (Vec<Change>, Vec<String>) {
     let mut out = Vec::new();
     let mut unread = Vec::new();
     let mut present = false;
+    let mut rebuilt = false;
     let mut list = |dir: &Path| match fs::read_dir(dir) {
         Ok(entries) => {
             present = true;
@@ -82,6 +83,11 @@ fn links(roots: &[(PathBuf, bool)], range: Range) -> (Vec<Change>, Vec<String>) 
     };
     let mut snaps: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
     for (root, user) in roots {
+        // NixOS builds the whole folder anew, so its links tell of no change
+        if nixos && super::files::of_the_system(root) {
+            rebuilt = true;
+            continue;
+        }
         for path in list(root) {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
@@ -153,7 +159,7 @@ fn links(roots: &[(PathBuf, bool)], range: Range) -> (Vec<Change>, Vec<String>) 
             out.push(change.touching(Thing::Package(name.clone())));
         }
     }
-    if !present && unread.is_empty() {
+    if !present && !rebuilt && unread.is_empty() {
         unread.push("There are no systemd unit folders on this system".into());
     }
     (out, unread)

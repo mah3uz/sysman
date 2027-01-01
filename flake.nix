@@ -25,6 +25,7 @@
 
       checks = each (system: {
         vm = import ./dist/nix/test.nix self nixpkgs.legacyPackages.${system};
+        history = import ./dist/nix/history.nix self nixpkgs.legacyPackages.${system};
       });
     };
 }

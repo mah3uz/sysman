@@ -14,6 +14,8 @@
   an administrator may read zypper's: the privileged helper reads it for them, and without it Logs and Boot Time say so.
 - **NixOS:** package changes show in Logs, with Boot Time's starts and in the recorded events, told from the system's
   and your own profiles' generations.
+- **NixOS:** a waiting restart is told by comparing the booted system with the current one, NixOS's own firewall is
+  recognised, and the links and unit folders that every rebuild makes anew are not listed as changed settings.
 - **Disk Map:** in a narrow window the details panel gives way as the side panels of other pages do.
 - **Help**, in place of Insights: say what is wrong in your own words, such as "no sound" or "it is slow", and sysman looks
   for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
