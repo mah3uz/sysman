@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ALL_MAX, COUNT_MAX, DAYS_MAX, FILE_MAX, Revision, Saved, Talk, VERSION, began, on, plain, title_of, without_secrets,
+    ALL_MAX, By, COUNT_MAX, DAYS_MAX, FILE_MAX, Revision, Saved, Stand, Talk, VERSION, began, known, on, plain,
+    title_of, without_secrets,
 };
 use crate::draft;
 use crate::folder::{self, Broken, cannot};
@@ -45,6 +46,11 @@ pub struct Head {
     pub started_us: u64,
     pub last_us: u64,
     pub asks: usize,
+    /// Stands above the others, and does not go by its age.
+    pub pinned: bool,
+    /// The last one that was asked.
+    pub assistant: Option<String>,
+    pub stand: Stand,
 }
 
 #[derive(Debug, Default)]
@@ -62,15 +68,29 @@ struct Version {
 #[derive(Deserialize)]
 struct Short {
     name: Option<String>,
+    #[serde(default)]
+    pinned: bool,
     started_us: u64,
     last_us: u64,
     asks: Vec<Said>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Said {
-    #[serde(default)]
     said: String,
+    title: Option<IgnoredAny>,
+    parts: Vec<IgnoredAny>,
+    talk: Vec<Told>,
+    assistant: Option<String>,
+    unfinished: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Told {
+    #[serde(deserialize_with = "known")]
+    by: By,
 }
 
 fn file(dir: &Path, id: &str) -> Result<PathBuf, String> {
@@ -127,6 +147,12 @@ fn head(path: &Path, id: &str) -> Result<Head, String> {
         started_us: short.started_us,
         last_us: short.last_us,
         asks: short.asks.len(),
+        pinned: short.pinned,
+        assistant: short.asks.iter().rev().find_map(|a| a.assistant.as_deref()).map(plain),
+        stand: short.asks.last().map_or(Stand::Stopped, |a| {
+            let answered = a.title.is_some() || !a.parts.is_empty();
+            Stand::of(a.unfinished, answered, a.talk.last().map(|l| l.by))
+        }),
     })
 }
 
@@ -226,6 +252,7 @@ pub(super) fn save_at(talk: &Talk, now_us: u64, on: impl Fn() -> bool) -> Result
                 return Ok(Saved::Changed);
             }
             next.name = before.name.clone();
+            next.pinned = before.pinned;
             next.last_us = before.last_us;
             next.cut |= before.cut;
             before.each_text(&mut |text| {
@@ -247,6 +274,16 @@ pub(super) fn save_at(talk: &Talk, now_us: u64, on: impl Fn() -> bool) -> Result
 
 /// Gives the talk a title of the user's own. An empty one goes back to the first question.
 pub fn rename(id: &str, title: &str) -> Result<(), String> {
+    change(id, |talk| {
+        talk.name = Some(title_of(&without_secrets(title))).filter(|t| !t.is_empty());
+    })
+}
+
+pub fn pin(id: &str, pinned: bool) -> Result<(), String> {
+    change(id, |talk| talk.pinned = pinned)
+}
+
+fn change(id: &str, change: impl FnOnce(&mut Talk)) -> Result<(), String> {
     let dir = path();
     let path = file(&dir, id)?;
     if !is_there(&path) {
@@ -254,7 +291,7 @@ pub fn rename(id: &str, title: &str) -> Result<(), String> {
     }
     let _turn = locked(&dir)?;
     let mut talk = load(&path, id)?;
-    talk.name = Some(title_of(&without_secrets(title))).filter(|t| !t.is_empty());
+    change(&mut talk);
     write(&path, &talk)
 }
 
@@ -353,7 +390,7 @@ fn trim(dir: &Path, saved: Option<&str>, now_us: u64) -> Result<usize, String> {
         match head(&path, &id) {
             Ok(head) => {
                 let used = used_us(&path, &id, head.last_us, now_us, is_right);
-                whole.push((used, head.last_us, id, path, size));
+                whole.push((head.pinned, used, head.last_us, id, path, size));
             }
             Err(_) if is_right && is_damaged(&path, &id) => {
                 if used_us(&path, &id, began(&id).unwrap_or_default(), now_us, is_right) < old {
@@ -367,8 +404,8 @@ fn trim(dir: &Path, saved: Option<&str>, now_us: u64) -> Result<usize, String> {
     whole.sort();
     let mut count = whole.len();
     let mut bytes: u64 = whole.iter().map(|(.., size)| size).sum();
-    for (used, _, id, path, size) in whole {
-        let is_old = is_right && used < old;
+    for (pinned, used, _, id, path, size) in whole {
+        let is_old = is_right && used < old && !pinned;
         if saved == Some(&*id) || !(is_old || too_much(count, bytes)) {
             continue;
         }

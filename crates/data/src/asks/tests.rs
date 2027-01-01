@@ -420,6 +420,67 @@ fn the_oldest_go_first_and_never_the_one_that_is_saved() {
 }
 
 #[test]
+fn what_is_pinned_stays_through_saves_and_does_not_grow_old() {
+    let (_dir, path) = folder();
+    tidied(&path, NOW);
+    let pinned = saved("pinned", NOW - 20 * DAY);
+    pin(pinned.id(), true).unwrap();
+    assert!(list().unwrap().talks[0].pinned);
+    let mut goes_on = read(pinned.id()).unwrap();
+    goes_on.asks[0].talk.push(line(By::User, "still"));
+    assert_eq!(keep(&goes_on), Saved::Kept);
+    assert!(list().unwrap().talks[0].pinned, "the copy in memory knew nothing of it");
+
+    let old = saved("old", NOW - 31 * DAY);
+    pin(old.id(), true).unwrap();
+    assert_eq!(tidy(NOW).unwrap(), 0);
+    assert!(at(&path, &old).exists());
+    pin(old.id(), false).unwrap();
+    assert_eq!(tidy(NOW).unwrap(), 1);
+}
+
+// Written as sysman did before it kept a pin and how an assistant was left.
+#[test]
+fn a_conversation_of_before_is_listed_with_its_assistant_and_opens_as_it_was() {
+    let (_dir, path) = folder();
+    saved("x", NOW);
+    let stand = |title: &str, parts: &str, talk: &str, assistant: &str| {
+        let id = format!("{NOW}-00000000000000ab");
+        let file = path.join(format!("{id}.json"));
+        let ask = format!(
+            r#"{{"said":"no sound","at_us":{NOW},"about":"words","title":{title},"parts":{parts},"talk":{talk},"assistant":{assistant}}}"#
+        );
+        let text = format!(
+            r#"{{"version":1,"revision":3,"name":"Mine","started_us":{NOW},"last_us":{NOW},"cut":false,"asks":[{ask}]}}"#
+        );
+        fs::write(&file, text).unwrap();
+        let head = list().unwrap().talks.into_iter().find(|h| h.id == id).unwrap();
+        let talk = read(&id).unwrap();
+        assert_eq!(talk.head(), head, "the list and the page say the same");
+        assert_eq!((&*head.title, head.pinned), ("Mine", false));
+        assert_eq!(keep(&talk), Saved::Kept);
+        assert_eq!(read(&id).unwrap().asks, talk.asks);
+        (head.assistant, head.stand)
+    };
+    let lines = |by: &str| format!(r#"[{{"by":"user","text":"a","at_us":1}},{{"by":"{by}","text":"b","at_us":2}}]"#);
+    let claude = || Some("Claude".to_owned());
+    assert_eq!(
+        stand("null", "[]", &lines("assistant"), r#""Claude""#),
+        (claude(), Stand::Answered)
+    );
+    assert_eq!(
+        stand(r#""A""#, "[]", &lines("sysman"), r#""Claude""#),
+        (claude(), Stand::Stopped)
+    );
+    assert_eq!(
+        stand("null", "[]", &lines("user"), r#""Claude""#),
+        (claude(), Stand::Stopped)
+    );
+    assert_eq!(stand(r#""A cause""#, "[]", "[]", "null"), (None, Stand::Answered));
+    assert_eq!(stand("null", "[]", "[]", "null"), (None, Stand::Stopped));
+}
+
+#[test]
 fn what_was_not_used_for_thirty_days_goes_and_nothing_that_is_not_ours() {
     let (dir, path) = folder();
     tidied(&path, NOW);

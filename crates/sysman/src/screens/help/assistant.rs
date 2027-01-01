@@ -107,6 +107,8 @@ pub struct Talking {
     pub used: Option<Used>,
     /// It ended while a card waited for an answer.
     pub left_waiting: bool,
+    /// It ended before it had answered.
+    cut_off: bool,
     /// What is kept of each item, also of those that were let go.
     lines: BTreeMap<u64, Line>,
     /// Where these stand among all that was said after the question.
@@ -167,6 +169,10 @@ impl Talking {
         }
     }
 
+    fn is_unfinished(&self) -> bool {
+        self.working() || self.has_open_card()
+    }
+
     fn runs_command(&self) -> bool {
         self.assist.items().any(|item| match &item.body {
             Body::Step(step) => step.state == Went::Running && step.command.is_some(),
@@ -219,6 +225,8 @@ impl Talking {
         ask.talk.splice(self.from.min(end)..end, self.lines.values().cloned());
         self.count = self.lines.len();
         ask.assistant = Some(self.assist.name.clone());
+        let unfinished = self.ending().map_or(self.is_unfinished(), |_| self.cut_off);
+        ask.unfinished = Some(unfinished);
         fits
     }
 
@@ -279,12 +287,13 @@ impl Talking {
     /// True when there is something new to draw.
     fn tick(&mut self) -> bool {
         let (waited, alive) = (self.has_open_card(), self.ending().is_none());
+        let unfinished = self.is_unfinished();
         let fresh = self.assist.poll();
         if fresh {
             self.stamp();
             self.take_back();
             if alive && self.ending().is_some() {
-                (self.left_waiting, self.used) = (waited, None);
+                (self.left_waiting, self.cut_off, self.used) = (waited, unfinished, None);
             }
         }
         fresh
@@ -607,6 +616,7 @@ impl Assistant {
             not_sent: None,
             used: None,
             left_waiting: false,
+            cut_off: false,
             lines: BTreeMap::new(),
             from: ask.map_or(0, |ask| ask.talk.len()),
             count: 0,

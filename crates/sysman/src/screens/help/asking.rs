@@ -241,6 +241,7 @@ fn joined(base: Option<&Ask>, ours: Ask, theirs: Ask) -> Ask {
         title,
         parts,
         assistant: ours.assistant.or(theirs.assistant),
+        unfinished: ours.unfinished.or(theirs.unfinished),
         ..theirs
     }
 }
