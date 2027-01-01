@@ -8,7 +8,7 @@ mod safe;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Div, ElementId, Entity, HighlightStyle, InteractiveElement,
+    AnyElement, App, AppContext, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
     StyleRefinement, Styled, Window, div, px,
 };
@@ -262,7 +262,12 @@ const WORDS: &str = "words";
 /// Exactly the text: nothing in it is a mark, a link or a picture.
 fn bare(lang: &str, text: &str, window: &mut Window, cx: &mut App) -> TextView {
     let view = held("bare", None, &fenced(lang, text), window, cx);
-    let t = theme(cx);
+    TextView::new(&view)
+        .selectable(true)
+        .style(drawn_style(theme(cx), lang))
+}
+
+fn drawn_style(t: &Theme, lang: &str) -> TextViewStyle {
     let block = match lang {
         WORDS => StyleRefinement::default().text_size(t.body).font_family(t.font.clone()),
         _ => StyleRefinement::default()
@@ -270,9 +275,16 @@ fn bare(lang: &str, text: &str, window: &mut Window, cx: &mut App) -> TextView {
             .font_family(t.mono.clone()),
     };
     let block = block.p(px(0.)).rounded(px(0.)).bg(gpui::transparent_black());
-    TextView::new(&view)
-        .selectable(true)
-        .style(style(t).with_code_block(block))
+    style(t).with_code_block(block)
+}
+
+/// A line of a file or a command, which wraps.
+pub fn line(text: SharedString, ink: Hsla) -> impl IntoElement {
+    Within(Box::new(move |window, cx| {
+        let drawn = bare("", &text, window, cx);
+        let style = drawn_style(theme(cx), "").with_foreground(ink);
+        drawn.style(style).into_any_element()
+    }))
 }
 
 fn exact(text: &str, window: &mut Window, cx: &mut App) -> AnyElement {
