@@ -257,7 +257,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer. `pane` is the ground where not all of it scrolls, `naming` the field in place of an item while its name is typed |
 | A long list in a left pane | `sidebar_list::listed` entries (a card, a title on up to two lines, a line below) as high as `listed_size` says, under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/ask/history.rs`) |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
-| What takes a card or an item out of its list, such as Dismiss | `chip::button_on_hover`: an icon button with a name and a tooltip, seen while the pointer is over the item and while it was reached by keyboard. It has a place of its own, so nothing moves when it shows |
+| What takes a card or an item out of its list, such as Dismiss | `chip::button_on_hover`: an icon button with a name and a tooltip, seen while the pointer is over the item and while it was reached by keyboard. It has a place of its own, so nothing moves when it shows. The words and icons of dismissing are in `dismiss`: `Dismiss` for the choices, `button` for the first of them and `choices` for the right-click menu |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. A head whose word alone does not tell says more when pointed at (`Col::meaning`). `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
 | Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
@@ -267,7 +267,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A view of the Services tab | `screens/services/frame.rs`: `Frame` holds the rows, search field, both panes and the list's focus; `Framed` gives the toolbar's start, the panes and the layout around them, the list's keys and the details button |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
 | The arrow to a chart's larger view, where the chart has no `panel` of its own | `panel::expand` |
-| A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
+| A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control. With a right-click menu inside, `InnerMenu` keeps the panel open until the menu has acted |
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
 | Files a program has open, and the programs that have one open | `open_files`: `program` is a program with what it does there, `files` the lines under it, `limits` what could not be read or checked with the way to the helper, `look_again` the time of the answer and the button that repeats it. `ui::lookup::Lookup` runs the search and stops it when dropped |
 | What a field offers while typing | `popover::dropdown` of `option`s under the field, which keeps the focus |
@@ -295,7 +295,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A choice of many rows | `tick::tick`: a box with a name, pressed with the pointer; Space ticks the row the arrow keys are on |
 | How full something is, by parts | `meter::meter`: a thin track with a part for each colour; what is left is free |
 | A dialog as high as what it holds | `sheet::growing`: one view from edge to edge, which scrolls inside itself. Enter does not close it |
-| What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
+| What needs attention now | `now`: `Lines` for the items and for those that were dismissed, `row` for one of them with what can be done about it, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
@@ -412,7 +412,13 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   where there is none to look for, leads to the screen that shows it; with more than one, "All 6" lists them. With none, "Nothing
   needs attention", with a green mark only when everything could be read.
   Hovering says what was checked and what could not be. The line has the same
-  height in every state. One reading, shared with Ask, is taken when
+  height in every state. An item is dismissed with the button at its end, until
+  it happens again or, for what lasts, until it changes; its right-click menu can
+  also hide it for good. It then leaves the line, Ask and Findings at once. The
+  list "All 6" opens has the same button on each line, and below them "2
+  dismissed", which opens to those in grey, each with "Show again". With less
+  than two items left, a quiet "2 dismissed" at the end of the line opens that
+  list. One reading, shared with Ask, is taken when
   either screen opens if the last is over a minute old, and every 5 minutes
   while it stays open; a slow reading is followed by a longer rest.
 - Six cards: PRESSURE (index, §7), AVAILABLE (`available_bytes`), APP
@@ -871,7 +877,9 @@ it unless the user sends it to an assistant. `data/cause.rs` finds the answer, o
 
 - *Before a question*: the field; what sysman noticed (the Dashboard's items
   and the two gravest findings, four of them and a fold for the rest), else
-  "All is well" in green only when everything could be read; questions often
+  "All is well" in green only when everything could be read; the Dashboard's
+  items are dismissed here as there, and "2 dismissed" below opens to them, also
+  in Findings; questions often
   asked; "It just happened" and "What changed since yesterday?". Under the field
   one line offers to connect or add an assistant, as long as none is ready. Sent
   away once, it stays away.

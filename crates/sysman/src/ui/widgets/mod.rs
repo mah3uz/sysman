@@ -8,6 +8,7 @@ pub mod chain;
 pub mod chip;
 pub mod confirm;
 pub mod detail_sheet;
+pub mod dismiss;
 pub mod fold;
 pub mod folder;
 pub mod hint;

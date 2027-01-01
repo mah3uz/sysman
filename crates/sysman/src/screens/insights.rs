@@ -335,6 +335,7 @@ pub struct Insights {
     gpu: HashMap<String, VecDeque<(f64, Vec<String>)>>,
     gpu_names: HashMap<String, String>,
     callouts: Vec<Insight>,
+    show_dismissed: bool,
     events: Vec<Event>,
     board: Vec<Growth>,
     pressure: Rc<[Bucket]>,
@@ -390,6 +391,7 @@ impl Insights {
             gpu: HashMap::new(),
             gpu_names: HashMap::new(),
             callouts: Vec::new(),
+            show_dismissed: false,
             events: Vec::new(),
             board: Vec::new(),
             pressure: Rc::from(Vec::new()),
@@ -660,6 +662,20 @@ impl Insights {
         if let Some(now) = now.filter(|now| now.items.is_empty() && cards.is_empty()) {
             cards.push(self.all_clear(now, cx));
         }
+        let lines = now::Lines {
+            to: now::seen,
+            filled: false,
+            inner: None,
+        };
+        let this = cx.entity().downgrade();
+        let toggle = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.show_dismissed = !this.show_dismissed;
+                cx.notify();
+            })
+            .ok();
+        };
+        let dismissed = now.and_then(|now| lines.dismissed("insights-dismissed", now, self.show_dismissed, toggle, cx));
         div()
             .flex()
             .flex_col()
@@ -667,11 +683,12 @@ impl Insights {
             .child(heading(IconName::Sparkles, "What's happening", cx))
             .when(now.is_none(), |d| d.child(now::reading(cx)))
             .when_some(now.filter(|now| !now.items.is_empty()), |d, now| {
-                d.child(frame(cx).child(now::lines("insights-now", now, now::seen, cx)))
+                d.child(frame(cx).child(lines.of(now, cx)))
             })
             .when(!cards.is_empty(), |d| {
                 d.child(div().grid().grid_cols(3).gap(rem_px(10.)).children(cards))
             })
+            .children(dismissed)
             .children(now.map(|now| now::checks(now, cx)))
     }
 

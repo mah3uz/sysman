@@ -192,6 +192,7 @@ pub struct AskScreen {
     findings: Vec<Insight>,
     reading_findings: bool,
     more_noticed: bool,
+    show_dismissed: bool,
     input: Option<Entity<InputState>>,
     page: Page,
     /// What to bring to the top of the page with the next drawing.
@@ -295,6 +296,7 @@ impl AskScreen {
             findings: Vec::new(),
             reading_findings: false,
             more_noticed: false,
+            show_dismissed: false,
             input: None,
             page: Page::new(),
             assistant,

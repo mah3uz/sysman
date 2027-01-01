@@ -7,7 +7,7 @@ use journal::categories::Category;
 pub use cases::{Returned, cases_changed, follow_cases, watch_cases};
 #[cfg(test)]
 pub use watch::fake;
-pub use watch::{Watch, again, follow};
+pub use watch::{Watch, again, dismiss, follow};
 
 use crate::data::now::{Item, KILL_QUERY, Kind, TIME_SERVICES, Target};
 use crate::ui::context::{self, Link};
