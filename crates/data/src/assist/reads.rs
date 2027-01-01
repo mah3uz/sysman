@@ -51,7 +51,9 @@ fn looks(run: &Part, script: &Script, before: &[Part]) -> bool {
     if program == "[" && args.last() != Some(&"]") {
         return false;
     }
-    if among(SHOW, program) || !program.contains('/') && !program.is_empty() && is_about_itself(program, &args) {
+    if among(SHOW, program)
+        || !run.given && !program.contains('/') && !program.is_empty() && is_about_itself(program, &args)
+    {
         return true;
     }
     if program == "journalctl" {
@@ -372,7 +374,7 @@ fn options(program: &str, args: &[&str]) -> bool {
             !args.is_empty() && args.iter().all(|arg| shows(arg))
         }
         "nft" => only(args, "-a -n -s -j --handle --numeric --stateless --json", "")
-            .is_some_and(|left| left.first() == Some(&"list")),
+            .is_some_and(|left| left.first() == Some(&"list") && !left.iter().any(|arg| arg.contains([';', '\n']))),
         "iptables" | "ip6tables" => {
             has(args, "LS", "list list-rules")
                 && at_most(
@@ -641,7 +643,9 @@ fn packages(program: &str, args: &[&str]) -> bool {
             let steps = "upgrade dist-upgrade full-upgrade install remove purge autoremove check";
             let tries = "-s --simulate --dry-run --just-print";
             verb(verbs, flags, "")
-                || args.iter().any(|arg| among(tries, arg)) && verb(steps, &format!("{tries} -y -q -qq"), "")
+                || args.iter().any(|arg| among(tries, arg))
+                    && !args.iter().any(|arg| arg.contains('='))
+                    && verb(steps, &format!("{tries} -y -q -qq"), "")
         }
         "apt-mark" => first.starts_with("show"),
         "dnf" | "dnf5" | "yum" => {
@@ -1290,6 +1294,11 @@ mod tests {
     #[test]
     fn what_changes_something_gets_a_card() {
         for text in [
+            "find . -name foo.c | xargs gcc -v",
+            "echo minor | xargs npm version",
+            "nft list ruleset ';' flush ruleset",
+            "journalctl -u {a,--rotate}",
+            "apt-get --simulate --simulate=false install x",
             "rm x",
             "echo a > b",
             "echo a >> ~/.bashrc",

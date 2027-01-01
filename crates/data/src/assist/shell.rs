@@ -158,7 +158,8 @@ impl Script {
             values.peek().is_some() && values.all(whole)
         };
         let splits = || has_braces(&word.text) || self.sets.iter().any(|(name, _)| name == "IFS");
-        !word.loose || !word.made && !word.from.is_empty() && word.from.iter().all(filled) && !splits()
+        !(word.open && has_braces(&word.text))
+            && (!word.loose || !word.made && !word.from.is_empty() && word.from.iter().all(filled) && !splits())
     }
 
     /// Whether one of these letters can come into it with a variable.
@@ -245,8 +246,11 @@ impl Script {
                 if program == "command" && args.first().is_some_and(names_only) {
                     return;
                 }
+                let unclear = self.unclear;
+                let own = args.len() - self.options(program, args, valued).len();
+                self.unclear = unclear;
                 if program == "xargs"
-                    && let Some(mark) = mark(args).filter(|mark| !["", "{}"].contains(mark))
+                    && let Some(mark) = mark(&args[..own]).filter(|mark| !["", "{}"].contains(mark))
                 {
                     let filled = |word: &Word| Word {
                         text: word.text.replace(mark, "{}"),

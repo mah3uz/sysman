@@ -69,7 +69,7 @@ const LISTS: &str = "ls stat du find fd fdfind test [ [[ echo printf readlink re
     getfacl lsattr ssh-keygen for select";
 const KEYS: &str = "KEY TOKEN SECRET PASSW CREDENTIAL";
 /// More that a variable with a key in it can be named after, or that can be a part of an address with a password.
-const TOPICS: &str = "API AUTH PASS PROXY URL DATABASE GITHUB GH_ GITLAB OPENAI ANTHROPIC CLAUDE GEMINI AWS HF_";
+const TOPICS: &str = "API AUTH PASS PROXY URL DATABASE DB_ POSTGRES MYSQL REDIS ACCESS GITHUB GH_ GITLAB OPENAI ANTHROPIC CLAUDE GEMINI AWS HF_";
 
 /// Whether this assistant asks before it opens such a file, or is told here to do so.
 pub(super) fn covered(name: &str) -> bool {
@@ -117,7 +117,7 @@ pub(super) fn of_command(script: &Script, folder: Option<&str>, home: &Path) -> 
         word.open && (word.made || from_names) || word.text.contains("{}") || word.text.starts_with("--files")
     };
     // What a program lists becomes the files that another one opens.
-    let passed_on = readers().any(|run| run.given || run.words.iter().any(printed));
+    let passed_on = readers().any(|run| run.given || run.words.iter().any(printed)) || script.reads.iter().any(printed);
     let mut opened = readers().flat_map(|run| &run.words).chain(&script.reads);
     let from_sets = passed_on || opened.any(|word| word.open);
 
@@ -249,6 +249,8 @@ fn pattern(run: &Part) -> Option<usize> {
     let at = args
         .iter()
         .position(|word| !word.text.starts_with('-') || word.text.len() < 2)?;
+    let end = args[..at].iter().position(|word| word.text == "--");
+    let at = end.map_or(at, |end| end + 1);
     let plain = |word: &Word| {
         let letters = &word.text[1..];
         let long = [
@@ -518,6 +520,11 @@ mod tests {
     fn a_secret_is_known_in_each_way_to_write_it() {
         let home = Path::new("/home/ada");
         for text in [
+            "xargs grep -I netrc ~/.netrc",
+            "cat < \"$(ls ~/.ssh/id_rsa)\"",
+            "grep -- -l .env",
+            "env | grep -i access",
+            "env | grep -i db_",
             "cat ~/.ssh/id_ed25519",
             "cat $HOME/.ssh/id_ed25519",
             "cat ${HOME}/.ssh/id_ed25519",
