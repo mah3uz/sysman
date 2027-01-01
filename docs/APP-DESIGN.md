@@ -448,7 +448,9 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   - A service with a watchdog is not paused: before systemd 259 that would end it.
   - End on a paused program continues it first. systemd 256 and newer neither
     stops nor restarts a paused unit, so Stop and Restart continue it too, and
-    one left paused can hold up the log out.
+    one left paused can hold up the log out. In Services as well: a paused unit of
+    the user's own is continued first; for a system unit, or one paused with its
+    slice, the answer is that it is paused.
 - The toolbar can show a recorded moment instead, with how each row changed
   (`processes/past.rs`). Nothing there can be ended, paused or slowed.
 - **Why it's running**: one plain sentence naming the cause of the selected

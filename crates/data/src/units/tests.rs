@@ -479,6 +479,53 @@ fn without_a_polkit_agent_the_action_says_what_to_run_and_other_errors_are_syste
 }
 
 #[test]
+fn a_paused_unit_of_the_users_own_goes_on_before_it_is_stopped_and_others_say_they_are_paused() {
+    let fake = Fake::default();
+    let freezer = |name: &str, state: &str| {
+        let props = props([("FreezerState", Value::from(state))]);
+        fake.set(|m| m.props.insert(name.into(), Ok(props)));
+    };
+    freezer("a.service", "frozen");
+    let runner = systemctl(true, "");
+    for verb in [Verb::Stop, Verb::Restart] {
+        assert_eq!(act_with(&runner, fake.connect(), verb, &id("a.service", true)), Ok(()));
+    }
+    assert_eq!(
+        std::mem::take(&mut *runner.calls.lock().unwrap()),
+        [
+            "--user thaw -- a.service",
+            "--user stop -- a.service",
+            "--user thaw -- a.service",
+            "--user restart -- a.service"
+        ]
+    );
+
+    let paused = Err(ActError::Failed(
+        "It is paused. It has to go on before you can stop it.".into(),
+    ));
+    assert_eq!(
+        act_with(&runner, fake.connect(), Verb::Stop, &id("a.service", false)),
+        paused
+    );
+    freezer("a.service", "frozen-by-parent");
+    assert_eq!(
+        act_with(&runner, fake.connect(), Verb::Stop, &id("a.service", true)),
+        paused
+    );
+    assert!(runner.calls.lock().unwrap().is_empty(), "nothing it would only refuse");
+
+    freezer("a.service", "frozen");
+    let held = systemctl(false, "Failed to thaw unit a.service: no\n");
+    assert_eq!(
+        act_with(&held, fake.connect(), Verb::Stop, &id("a.service", true)),
+        Err(ActError::Failed(
+            "It is paused and could not be continued: Failed to thaw unit a.service: no".into()
+        ))
+    );
+    assert_eq!(*held.calls.lock().unwrap(), ["--user thaw -- a.service"]);
+}
+
+#[test]
 fn nothing_that_switches_the_machine_off_can_be_started() {
     for name in [
         "poweroff.target",
