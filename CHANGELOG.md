@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Laptops:** sysman now records what the whole computer draws, each battery's watts, the screen's brightness and how
+  long the processor slept deeply, each where the hardware gives it (contributed by Airradda). Energy shows them on a
+  laptop, and Explorer has a chart for each.
 - **Services:** stopping or restarting a paused service of your own continues it first; before, systemd refused. For a
   system service, or one paused along with its group, sysman says that it is paused.
 - **Fedora and openSUSE:** package changes from dnf and zypper show in Logs, with Boot Time's starts and in the recorded

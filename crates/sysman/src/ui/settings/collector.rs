@@ -869,6 +869,8 @@ fn module_label(name: &str) -> &'static str {
         "memory" => "Memory",
         "net" => "Network traffic",
         "netinfo" => "Network interfaces",
+        "display" => "Screen",
+        "platform" => "Whole computer",
         "power" => "Power",
         "pressure" => "Pressure",
         "processes" => "Processes",

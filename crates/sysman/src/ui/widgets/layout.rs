@@ -156,10 +156,14 @@ pub fn page_room(window: &Window, cx: &App) -> Pixels {
     window.viewport_size().width - rail - t.page_padding * 2.
 }
 
-/// Cards in one row, else three to a row, else two. Four never leave one alone in a second row.
+/// Cards in one row, else three to a row, else two. Four and seven never leave one alone in a last row of three.
 fn columns(count: usize, room: f32) -> usize {
     let fits = |n: &usize| room >= *n as f32 * (CARD + CARD_GAP) - CARD_GAP;
-    let three = if count == 4 { 2 } else { 3 };
+    let three = match count {
+        4 => 2,
+        7 => 4,
+        _ => 3,
+    };
     [count, three]
         .into_iter()
         .find(fits)
@@ -320,6 +324,7 @@ mod tests {
         assert_eq!(columns(6, 604.), 3);
         assert_eq!(columns(6, 380.), 2);
         assert_eq!(columns(4, 504.), 2, "three and one would look like a mistake");
+        assert_eq!((columns(7, 876.), columns(7, 380.)), (4, 2));
         assert_eq!(columns(1, 300.), 1);
     }
 

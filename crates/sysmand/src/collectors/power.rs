@@ -9,6 +9,17 @@ pub struct Power {
     sys: Sys,
 }
 
+/// The magnitude only: drivers disagree on the sign, so `status` gives the direction.
+pub(super) fn battery_watts(sys: &Sys, name: &str, status: Option<&str>) -> Option<f64> {
+    let micro = |k: &str| Some(sys.int_opt(format!("/sys/class/power_supply/{name}/{k}"))? as f64 / 1e6);
+    let watts = micro("power_now").map(f64::abs).or_else(|| {
+        let volts = micro("voltage_now").filter(|v| *v > 0.0)?;
+        Some(micro("current_now")?.abs() * volts)
+    })?;
+    // firmware reports 0 when it has no rate, and absurd values after a plug or a resume
+    (watts <= 300.0 && !(watts == 0.0 && status == Some("Discharging"))).then_some(watts)
+}
+
 impl Power {
     pub fn new(_: NoOptions, sys: Sys) -> Result<Self> {
         Ok(Self { sys })
@@ -18,9 +29,14 @@ impl Power {
         let text = |k: &str| self.sys.read_opt(format!("/sys/class/power_supply/{name}/{k}"));
         let int = |k: &str| text(k).and_then(|v| v.parse::<i64>().ok());
         let micro = |k: &str| int(k).map(|v| v as f64 / 1_000_000.0);
+        let (kind, status) = (text("type"), text("status"));
+        let power_w = match kind.as_deref() {
+            Some("Battery") => battery_watts(&self.sys, name, status.as_deref()),
+            _ => micro("power_now"),
+        };
         Supply {
-            kind: text("type"),
-            status: text("status"),
+            kind,
+            status,
             model_name: text("model_name"),
             manufacturer: text("manufacturer"),
             capacity_level: text("capacity_level"),
@@ -33,7 +49,7 @@ impl Power {
             energy_full_design_wh: micro("energy_full_design"),
             charge_full_ah: micro("charge_full"),
             charge_full_design_ah: micro("charge_full_design"),
-            power_w: micro("power_now"),
+            power_w,
             voltage_v: micro("voltage_now"),
         }
     }
@@ -94,6 +110,41 @@ mod tests {
         let v = Power::new(NoOptions {}, f.sys()).unwrap().sample().unwrap().unwrap();
         assert_schema::<schema::power::Power>(&v);
         v
+    }
+
+    #[test]
+    fn battery_watts_are_native_else_current_times_voltage_whatever_the_sign() {
+        let f = laptop()
+            .file(&format!("{BASE}/BAT0/current_now"), "1000000")
+            .file(&format!("{BASE}/BAT1/type"), "Battery")
+            .file(&format!("{BASE}/BAT1/status"), "Discharging")
+            .file(&format!("{BASE}/BAT1/current_now"), "-750000")
+            .file(&format!("{BASE}/BAT1/voltage_now"), "14000000")
+            .file(&format!("{BASE}/BAT2/type"), "Battery")
+            .file(&format!("{BASE}/BAT2/power_now"), "-9000000")
+            .file(&format!("{BASE}/BAT3/type"), "Battery")
+            .file(&format!("{BASE}/BAT3/current_now"), "750000");
+        let v = sample(&f);
+        assert_eq!(v["BAT0"]["power_w"], 8.5);
+        assert_eq!(v["BAT1"]["power_w"], 10.5);
+        assert_eq!(v["BAT2"]["power_w"], 9.0);
+        assert!(v["BAT3"].get("power_w").is_none());
+    }
+
+    #[test]
+    fn battery_watts_that_cannot_be_true_are_unknown() {
+        let battery = |status: &str, uw: &str| {
+            let f = Fixture::new()
+                .file(&format!("{BASE}/BAT0/type"), "Battery")
+                .file(&format!("{BASE}/BAT0/status"), status)
+                .file(&format!("{BASE}/BAT0/power_now"), uw);
+            sample(&f)["BAT0"].get("power_w").and_then(Value::as_f64)
+        };
+        assert_eq!(battery("Discharging", "0"), None);
+        assert_eq!(battery("Full", "0"), Some(0.0));
+        assert_eq!(battery("Charging", "300000000"), Some(300.0));
+        assert_eq!(battery("Charging", "300000001"), None);
+        assert_eq!(battery("Discharging", "unreadable"), None);
     }
 
     #[test]
