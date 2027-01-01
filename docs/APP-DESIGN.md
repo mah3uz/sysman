@@ -251,7 +251,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state; `closed_at_first` for one that is only in the way until it was asked for |
 | What gives way in a narrow window | `layout`: `place` for side panes, `railed` for a page with a side column, `cards` for a row of cards, `short` for a low window. No screen has a rule of its own |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer. `pane` is the ground where not all of it scrolls, `naming` the field in place of an item while its name is typed |
-| A long list in a left pane | `sidebar_list::listed` lines under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/help/history.rs`) |
+| A long list in a left pane | `sidebar_list::listed` entries (a card, a title on up to two lines, a line below) as high as `listed_size` says, under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/help/history.rs`) |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
@@ -876,13 +876,18 @@ needs a sign-in, the command for that is there to copy, with "Try again".
 
 *Earlier conversations* are in a sidebar on the left, `help/history.rs`, in the
 tab and in the small window, where it starts closed and lies over the talk until
-one is chosen. From the top: "New question" (the toolbar has it only while the
-sidebar is closed), a search in titles and all texts, then the titles under Today,
-Yesterday, Previous 7 days and Older. A line is only its title; the one shown is
-highlighted, and a dot, grey or blue, says that an assistant works in it or waits
-for an answer. Rename and Delete are in a menu: the button of the line under the
-pointer or with the keys, a right click, or F2 and Delete. Files are read off the
-UI thread. When no history is kept, or a file can't be read, a line at the foot
+one is chosen. From the top: a "New question" button (the toolbar has it only while
+the sidebar is closed), a search in titles and all texts, then the conversations under
+Pinned, Today, Yesterday, Previous 7 days and Older. Each has the card of the assistant
+that was asked last, or sysman's own, its title on up to two lines, and below it how it
+stands and when: "Working…", "Waiting for you" in orange while a card is open, "Answered"
+or "Stopped". The first two come from the running assistant, the others from the file:
+`Ask::unfinished` says whether the assistant was cut off, and in a file of before it, who
+spoke last. The one shown has a ground, the one under the pointer a weaker one, and the
+one with the keys a ring. Rename, Pin to top and Delete are in a menu: the "⋯" of these
+three, a right click, or F2 and Delete. `pinned` is in the conversation's file; a pinned
+one does not go after 30 days, and goes last when there are too many. Files are read off
+the UI thread. When no history is kept, or a file can't be read, a line at the foot
 says so. "/" and Ctrl+F still go to the question, not to this search.
 
 **Cases** lists the problems kept in `data/cases.rs`, one file each, newest first,

@@ -111,9 +111,10 @@
 - **Tab completes `sysman`, `sysmand` and `sysmanctl`** in bash, zsh and fish with what fits there: your services, running
   programs, cases, log files and search words of this computer, not only the options.
 - **Your conversations in Ask are kept,** in a sidebar you can fold away: open one to read it as it was, ask again, or go on
-  with it. Search them, rename or delete them. They stay on this computer for 30 days after the last question. Passwords are
-  taken out as far as sysman recognises them, and of what a command printed only the first line is kept. Settings, Storage
-  deletes them all or turns this off.
+  with it. The list shows who answered, when, and whether an assistant is working or waiting for you. Search them, rename or
+  delete them, or pin one to the top. They stay on this computer for 30 days after the last question, and a pinned one until
+  you delete or unpin it. Passwords are taken out as far as sysman recognises them, and of what a command printed only the
+  first line is kept. Settings, Storage deletes them all or turns this off.
 - **Ask Sysman in a window of its own:** a small window with its own entry in the menu, `sysman ask`, and Pop out in the Ask tab. It shows the same talk as the tab.
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
 - **Free Up Space**, a new view of Disk: what can be cleared and what losing it means. It clears only what you tick and confirm, uses the Trash where it can, and asks separately before anything is deleted for good.

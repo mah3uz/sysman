@@ -133,8 +133,7 @@ pub fn value_item(
     )
 }
 
-/// An entry of a list that is one stop of Tab as a whole: a card of [`MARK`], a title of up to two lines and `below` under
-/// it. `reached` is the entry its keys are on. The list gives it the height that [`listed_size`] says.
+/// An entry, as high as [`listed_size`] says, of a list that is one stop of Tab; `reached` is the one its keys are on.
 pub fn listed(
     id: impl Into<SharedString>,
     mark: AnyElement,
