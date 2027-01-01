@@ -2,7 +2,6 @@ use gpui::{
     AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -13,6 +12,7 @@ use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::prose;
 use crate::ui::widgets::state;
 use crate::ui::widgets::text::{caption, caption_said, pair, said};
 
@@ -177,7 +177,7 @@ pub fn fact_to_select(
     cx: &App,
 ) -> Div {
     let value: SharedString = value.into();
-    let text = SelectableText::new("value", value.clone()).selection_color(theme(cx).selection);
+    let text = prose::as_is(value.clone());
     fact_with(label.into(), &value, text, label_width, cx)
 }
 

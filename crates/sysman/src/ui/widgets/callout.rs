@@ -41,13 +41,13 @@ fn say(row: Div, icon: IconName, tint: Hsla, title: SharedString, detail: Shared
                 div()
                     .text_size(t.body)
                     .font_weight(t.weight_semibold)
-                    .child(to_select(title, cx)),
+                    .child(to_select(title)),
             )
             .child(
                 div()
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
-                    .child(to_select(detail, cx)),
+                    .child(to_select(detail)),
             ),
     )
 }

@@ -32,7 +32,7 @@ pub fn headline_of(front: impl IntoElement, text: impl Into<SharedString>, cx: &
                 .min_w_0()
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
-                .child(to_select(text, cx)),
+                .child(to_select(text)),
         )
 }
 
@@ -106,14 +106,14 @@ pub fn log_line(
         .text_size(t.caption)
         .font_features(t.numbers.clone())
         .child(row_mark_said(mark, tone, t))
-        .child(quiet(4.75).child(to_select(at, cx)))
-        .child(quiet(7.).child(to_select(from, cx)))
+        .child(quiet(4.75).child(to_select(at)))
+        .child(quiet(7.).child(to_select(from)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .font_family(t.mono.clone())
-                .child(to_select(text, cx)),
+                .child(to_select(text)),
         )
 }
 

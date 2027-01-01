@@ -626,19 +626,49 @@ fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut Test
 #[gpui::test]
 fn what_sysman_says_is_selected_as_one_and_what_can_be_clicked_still_opens(cx: &mut TestAppContext) {
     let scene = Scene::new(TELLS, cx);
-    let (shell, cx) = (scene.shell.clone(), scene.cx);
-    let help = help(&shell, cx);
-    help.update(cx, |h, cx| {
-        h.page.show(&Row::Asked(0));
-        cx.notify();
-    });
+    let cx = scene.cx;
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     draw(cx);
     let all = crate::ui::widgets::met(cx);
-    let of = |text: &str| all.iter().find(|e| e.value() == Some(text)).expect(text).bounds();
-    let (first, last) = ("there is no sound", "WirePlumber");
-    let _ = (first, last);
-    for e in &all {
-        eprintln!("DBG {:?} {:?} {:?}", e.role(), e.value(), e.label());
-    }
-    let _ = of;
+    let of = |text: &str| {
+        all.iter()
+            .find(|e| e.value().is_some_and(|v| v.contains(text)))
+            .map(|e| e.bounds())
+    };
+    let question = of("there is no sound").unwrap();
+    let tries = of("Restart").unwrap();
+    let drag = |from: gpui::Bounds<gpui::Pixels>, to: gpui::Bounds<gpui::Pixels>, cx: &mut VisualTestContext| {
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        let end = to.bottom_right() - gpui::point(px(2.), px(4.));
+        cx.simulate_mouse_down(from.origin + gpui::point(px(1.), px(6.)), left, none);
+        draw(cx);
+        cx.simulate_mouse_move(end, left, none);
+        draw(cx);
+        cx.simulate_mouse_up(end, left, none);
+        draw(cx);
+        cx.update(gpui_base::TextSelection::selected_text)
+    };
+    let selected = drag(question, tries, cx);
+    let places = [
+        "no sound",
+        "failed: it ended",
+        "It has been so",
+        "could not load",
+        "Restart pipewire",
+    ];
+    let places = places.map(|part| {
+        let at = selected.find(part);
+        at.unwrap_or_else(|| panic!("{part} is not in {selected:?}"))
+    });
+    assert!(places.is_sorted(), "as it is read: {selected:?}");
+
+    let log = of("could not load").unwrap();
+    assert_eq!(drag(log, log, cx).trim(), "could not load the settings file");
+    let in_ask = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.debug_bounds("help-pop-out").is_some()
+    };
+    assert!(in_ask(cx), "it was not a click");
+    cx.simulate_click(log.center(), Modifiers::default());
+    assert!(!in_ask(cx), "the log opens");
 }

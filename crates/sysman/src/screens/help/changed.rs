@@ -124,7 +124,7 @@ impl Help {
             let (tab, link) = screen(change);
             let text: SharedString = says(change).into();
             let front = [glyph(icon(change.kind), t.text_secondary, cx)];
-            link_line_with((id, n), front, text.clone(), to_select(text, cx), cx)
+            link_line_with((id, n), front, text.clone(), to_select(text), cx)
                 .on_click(move |_, window, cx| {
                     if !is_selecting(window, cx) {
                         navigate(tab, View::Main, link.clone(), cx);

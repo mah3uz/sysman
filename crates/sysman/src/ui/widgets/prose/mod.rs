@@ -8,9 +8,9 @@ mod safe;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Div, ElementId, Entity, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, ElementId, Entity, HighlightStyle, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, px,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_base::text::{MarkdownExtensions, TextView, TextViewDefaults, TextViewState, TextViewStyle};
@@ -315,29 +315,35 @@ fn bare(lang: &str, text: &str, window: &mut Window, cx: &mut App) -> TextView {
     let held = held("bare", window, cx);
     held.update(cx, |held, cx| held.give(&fenced(lang, text), None, false, cx));
     let view = held.read(cx).view.clone();
-    TextView::new(&view)
-        .selectable(true)
-        .style(drawn_style(theme(cx), lang))
-}
-
-fn drawn_style(t: &Theme, lang: &str) -> TextViewStyle {
+    let t = theme(cx);
     let block = match lang {
         WORDS => StyleRefinement::default().text_size(t.body).font_family(t.font.clone()),
         _ => StyleRefinement::default()
             .text_size(t.caption)
             .font_family(t.mono.clone()),
     };
-    let block = block.p(px(0.)).rounded(px(0.)).bg(gpui::transparent_black());
-    style(t).with_code_block(block)
+    TextView::new(&view)
+        .selectable(true)
+        .style(style(t).with_code_block(without_frame(block)))
 }
 
-/// A line of a file or a command, which wraps.
-pub fn line(text: SharedString, ink: Hsla) -> impl IntoElement {
+/// Exactly the text in the font, size and colour that are in force around it.
+pub fn as_is(text: SharedString) -> impl IntoElement {
     Within(Box::new(move |window, cx| {
-        let drawn = bare("", &text, window, cx);
-        let style = drawn_style(theme(cx), "").with_foreground(ink);
-        drawn.style(style).into_any_element()
+        let around = window.text_style();
+        let mut block = StyleRefinement::default()
+            .font_family(around.font_family)
+            .font_weight(around.font_weight)
+            .font_features(around.font_features);
+        block.text.font_size = Some(around.font_size);
+        let style = style(theme(cx)).with_foreground(around.color);
+        let style = style.with_code_block(without_frame(block));
+        bare("", &text, window, cx).style(style).into_any_element()
     }))
+}
+
+fn without_frame(block: StyleRefinement) -> StyleRefinement {
+    block.p(px(0.)).m(px(0.)).rounded(px(0.)).bg(gpui::transparent_black())
 }
 
 fn exact(text: &str, window: &mut Window, cx: &mut App) -> AnyElement {

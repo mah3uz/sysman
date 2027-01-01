@@ -272,7 +272,7 @@ pub fn line(n: usize, line: &Line, cx: &App) -> AnyElement {
         })
         .child(div().flex_1().min_w_0().child(match line.text.is_empty() {
             true => " ".into_any_element(),
-            false => prose::line(line.text.clone(), if quiet { t.text_secondary } else { t.text }).into_any_element(),
+            false => prose::as_is(line.text.clone()).into_any_element(),
         }))
         .into_any_element()
 }

@@ -131,7 +131,7 @@ pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
             .bg(t.card)
             .font_family(t.mono.clone())
             .text_size(t.caption)
-            .child(to_select(text.clone(), cx))
+            .child(to_select(text.clone()))
             .into_any_element(),
         named(Button::new(text.clone()), "Copy the command")
             .ghost()

@@ -213,7 +213,7 @@ fn of_part(kept: &Part, cx: &App) -> Div {
             let line = div()
                 .font_family(t.mono.clone())
                 .text_size(t.caption)
-                .child(to_select(line.clone(), cx));
+                .child(to_select(line.clone()));
             div().id(("help-log", n)).child(line)
         })),
         "" | LOOKED_AT => {

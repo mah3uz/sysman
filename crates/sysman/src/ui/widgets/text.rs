@@ -4,9 +4,10 @@ use gpui::{
     App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Text, Window, accesskit::Live as Politeness, div,
 };
-use gpui_base::{SelectableText, TestSupportExt as _, TextSelection};
+use gpui_base::{TestSupportExt as _, TextSelection};
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::prose;
 
 /// Words a screen reader can reach; a plain string child is drawn but never reported.
 #[track_caller]
@@ -19,7 +20,7 @@ pub fn said(text: impl Into<SharedString>) -> Text {
 
 /// [`said`] that can be selected and copied, together with what stands around it.
 #[track_caller]
-pub fn to_select(text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+pub fn to_select(text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
     let id = ElementId::Name(format!("{}/{text}", Location::caller()).into());
     div()
@@ -27,7 +28,8 @@ pub fn to_select(text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
         .min_w_0()
         .role(Role::Label)
         .aria_value(text.clone())
-        .child(SelectableText::new("text", text).selection_color(theme(cx).selection))
+        .child(prose::as_is(text))
+        .test_support()
 }
 
 /// Whether a click only ended a selection that began or ended on what was clicked.
@@ -92,13 +94,13 @@ pub fn body_said(text: impl Into<SharedString>, cx: &App) -> Div {
 /// [`body`] that can be selected.
 #[track_caller]
 pub fn body_to_select(text: impl Into<SharedString>, cx: &App) -> Div {
-    sentence(cx).child(to_select(text, cx))
+    sentence(cx).child(to_select(text))
 }
 
 /// [`footnote`] that can be selected.
 #[track_caller]
 pub fn footnote_to_select(text: impl Into<SharedString>, cx: &App) -> Div {
-    plain(cx).child(to_select(text, cx))
+    plain(cx).child(to_select(text))
 }
 
 pub fn exact(cx: &App) -> Div {

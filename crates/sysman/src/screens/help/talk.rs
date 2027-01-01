@@ -38,7 +38,11 @@ pub(super) fn first_sent(name: &str) -> String {
 }
 
 fn one_line(text: &str, cx: &App) -> Div {
-    body_to_select(text.to_owned(), cx).min_w_0().truncate()
+    // a longer one is whole, and to be selected, once the line is opened
+    match text.len() > 120 || text.contains('\n') {
+        true => body_said(text.to_owned(), cx).min_w_0().truncate(),
+        false => body_to_select(text.to_owned(), cx).min_w_0(),
+    }
 }
 
 struct Sent {
