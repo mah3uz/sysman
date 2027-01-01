@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
-use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -83,10 +83,10 @@ const IDLE_WINDOW: Duration = Duration::from_secs(10);
 const IDLE_LOOK: Duration = Duration::from_secs(300);
 const SHALLOW: [&str; 5] = ["POLL", "WFI", "C1", "C1E", "C1_ACPI"];
 
-/// One CPU's deepest enabled idle state, with its files kept open.
+/// One CPU's deepest enabled idle state. Kept open, the files of hundreds of CPUs would reach the limit of a service.
 struct IdleCpu {
-    time: File,
-    disable: File,
+    time: PathBuf,
+    disable: PathBuf,
     us: u64,
 }
 
@@ -104,16 +104,16 @@ impl IdleCpu {
         if SHALLOW.contains(&name.as_str()) {
             return None;
         }
-        let file = |leaf: &str| File::open(sys.path(format!("{state}/{leaf}"))).ok();
-        let (time, disable) = (file("time")?, file("disable")?);
+        let file = |leaf: &str| sys.path(format!("{state}/{leaf}"));
+        let (time, disable) = (file("time"), file("disable"));
         let us = read_number(&time)?;
         Some(Self { time, disable, us })
     }
 }
 
-fn read_number(file: &File) -> Option<u64> {
+fn read_number(path: &Path) -> Option<u64> {
     let mut buf = [0; 24];
-    let n = file.read_at(&mut buf, 0).ok()?;
+    let n = File::open(path).ok()?.read(&mut buf).ok()?;
     std::str::from_utf8(&buf[..n]).ok()?.trim().parse().ok()
 }
 
