@@ -19,6 +19,7 @@ pub mod cron;
 pub mod deletion;
 pub mod desktop;
 pub mod diskmap;
+pub mod dismissed;
 pub mod draft;
 pub mod events;
 pub mod find_files;
