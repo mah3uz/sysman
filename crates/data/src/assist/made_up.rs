@@ -14,6 +14,8 @@ const COPIES: &str = "cp -r ~/.local/state/wireplumber ~/Documents/sound-setting
                       '2026-12-31 19:30' -printf '%TH:%TM  %s bytes  %p\\n' | sort | head -n 40";
 const FOUND: &str = "The update replaced WirePlumber, but PipeWire still runs in its older version, and the two don't \
                      fit. A new start brings both up to date.";
+/// With everything that an answer can be made of.
+pub const ANSWER: &str = include_str!("made_up/answer.md");
 const SPEAKERS: &str = "monitor.alsa.rules = [ {\n  matches = [ { node.name = \"NAME\" } ]\n  actions = { update-props = \
                         { priority.session = 1200 } }\n} ]\n";
 
@@ -50,6 +52,10 @@ pub const SCENES: &[&str] = &[
     "files-refused",
     "files-many",
     "files-sent",
+    "formatted",
+    "writing",
+    "turns",
+    "book",
 ];
 
 const SHOT: &str = "Screenshot from 2026-12-31 20-06-12.png";
@@ -244,6 +250,23 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
                 ));
             }
         }
+        "formatted" => items.extend([step("Read the notes of the new version"), words(ANSWER)]),
+        "writing" => {
+            items.push(words(&ANSWER[..ANSWER.find("**before**").map_or(0, |at| at + 6)]));
+            state = State::Working;
+        }
+        "turns" => {
+            for n in 0..200 {
+                items.push(Body::Sent {
+                    text: format!("And what about part {n}?"),
+                    by_user: true,
+                    attached: vec![],
+                });
+                items.push(step(&format!("Looked at part {n} of the log")));
+                items.push(words(if n % 10 == 0 { ANSWER } else { FOUND }));
+            }
+        }
+        "book" => items.push(words(&ANSWER.repeat(100_000 / ANSWER.len() + 1))),
         "running" => {
             let mut card = command(COPIES, None);
             card.state = CardState::Allowed;

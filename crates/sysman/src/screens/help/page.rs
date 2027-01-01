@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Div, FollowMode, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
@@ -9,18 +9,39 @@ use gpui::{
 use super::Asked;
 use super::assistant::Talking;
 use super::{COLUMN, Help, Question, earlier, question};
+use crate::data::asks::By;
 use crate::data::assist::{Body, CardState};
 use crate::data::logs::now_us;
 use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::layout::stacked_in;
+use crate::ui::widgets::prose::{self, Block, Kind, blocks};
 use crate::ui::widgets::text::{body_said, caption_said};
 
 const WHO: f32 = 5.75 * BODY;
 const LINE: f32 = line(BODY) + 4.;
 const OVERDRAW: f32 = 400.;
-/// A long text is drawn in pieces, so that only what is in sight is laid out.
-const PIECE: usize = 2000;
+
+/// A text of the page: what was kept of a question, or an item of the talk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Text {
+    Said(usize, usize),
+    Words(u64),
+}
+
+/// The blocks of each text, found again only when it changed.
+#[derive(Default)]
+struct Cuts(HashMap<Text, (usize, Rc<[Block]>)>);
+
+impl Cuts {
+    fn of(&mut self, key: Text, text: &str, cut: impl Fn(&str) -> Vec<Block>) -> Rc<[Block]> {
+        let known = self.0.entry(key).or_default();
+        if known.0 != text.len() {
+            *known = (text.len(), cut(text).into());
+        }
+        known.1.clone()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Row {
@@ -29,14 +50,14 @@ pub(super) enum Row {
     Then,
     Asked(usize),
     /// A piece of what was said after a question, of which only the text is left.
-    Said(usize, usize, Range<usize>),
+    Said(usize, usize, usize),
     Cut,
     Continue,
     Offer,
     LeftOut,
     Item(u64),
     /// A piece of what the assistant wrote.
-    Words(u64, Range<usize>),
+    Words(u64, usize),
     /// One quiet line: a step, or a question that was answered.
     Step(u64),
     Working,
@@ -52,7 +73,7 @@ struct Placed {
 pub(super) struct Page {
     pub list: ListState,
     rows: Vec<Placed>,
-    pieces: (u64, HashMap<u64, Vec<Range<usize>>>),
+    cuts: Cuts,
     talks: bool,
 }
 
@@ -61,13 +82,19 @@ impl Page {
         Self {
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             rows: vec![],
-            pieces: Default::default(),
+            cuts: Cuts::default(),
             talks: false,
         }
     }
 
     pub fn place(&self, row: &Row) -> Option<usize> {
         self.rows.iter().position(|r| r.row == *row)
+    }
+
+    /// Of `text` the part `n`, as it was cut before.
+    pub fn block(&self, of: Text, n: usize, text: &str) -> Option<(Kind, String)> {
+        let block = self.cuts.0.get(&of)?.1.get(n)?;
+        Some((block.kind, text.get(block.range.clone())?.to_owned()))
     }
 
     pub fn show(&self, row: &Row) {
@@ -90,24 +117,6 @@ impl Page {
         }
         self.rows = rows;
     }
-}
-
-fn pieces(text: &str) -> Vec<Range<usize>> {
-    let (mut out, mut from) = (vec![], 0);
-    while text.len() - from > PIECE {
-        let near = text.ceil_char_boundary(from + PIECE);
-        // a text without line breaks is cut at a space, and one without spaces anywhere
-        let far = text.floor_char_boundary((near + PIECE).min(text.len()));
-        let rest = &text[near..far];
-        let (to, next) = match rest.find('\n').or_else(|| rest.find(' ')) {
-            Some(at) => (near + at, near + at + 1),
-            None => (far, far),
-        };
-        out.push(from..to);
-        from = next;
-    }
-    out.push(from..text.len());
-    out
 }
 
 pub(super) fn column(cx: &App) -> Div {
@@ -145,7 +154,11 @@ impl Help {
             for (n, line) in lines.enumerate() {
                 let says = ask.map(|ask| earlier::who(ask, line.by)).unwrap_or_default();
                 let mut who = (last.as_ref() != Some(&says)).then(|| (says.clone(), line.at_us));
-                for piece in pieces(&line.text) {
+                let cut = |text: &str| match line.by {
+                    By::Assistant | By::Other => blocks(text),
+                    _ => vec![whole(text)],
+                };
+                for (piece, _) in self.page.cuts.of(Text::Said(i, n), &line.text, cut).iter().enumerate() {
                     row(Row::Said(i, n, piece), who.take());
                 }
                 last = Some(says);
@@ -155,13 +168,6 @@ impl Help {
             }
         }
         if let Some(talking) = talking {
-            if self.page.pieces.0 != assistant.revision {
-                let long = talking.assist.items().filter_map(|item| match &item.body {
-                    Body::Words(words) if words.text.len() > PIECE => Some((item.key, pieces(&words.text))),
-                    _ => None,
-                });
-                self.page.pieces = (assistant.revision, long.collect());
-            }
             if talking.assist.left_out() {
                 row(Row::LeftOut, None);
             }
@@ -181,13 +187,15 @@ impl Help {
                     Body::Card(card) if card.state == CardState::Open && std::mem::replace(&mut waits, true) => {
                         continue;
                     }
-                    Body::Words(words) => match self.page.pieces.1.get(&item.key) {
-                        Some(pieces) => {
-                            let pieces = pieces.iter().cloned();
-                            pieces.for_each(|piece| row(Row::Words(item.key, piece), who.take()));
+                    Body::Words(words) => {
+                        let all = self.page.cuts.of(Text::Words(item.key), &words.text, blocks);
+                        for n in 0..all.len() {
+                            row(Row::Words(item.key, n), who.take());
                         }
-                        None => row(Row::Words(item.key, 0..words.text.len()), who),
-                    },
+                        if all.is_empty() {
+                            continue;
+                        }
+                    }
                     Body::Step(_) => row(Row::Step(item.key), who),
                     Body::Card(card) if card.state != CardState::Open => row(Row::Step(item.key), who),
                     _ => row(Row::Item(item.key), who),
@@ -225,6 +233,14 @@ impl Help {
         }
     }
 
+    fn above(&self, text: Text, n: usize) -> f32 {
+        match self.page.cuts.0.get(&text).and_then(|all| all.1.get(n)) {
+            Some(block) if block.kind == Kind::Heading => prose::ABOVE_HEADING,
+            Some(block) if block.goes_on => 0.,
+            _ => prose::GAP,
+        }
+    }
+
     pub(super) fn row(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(placed) = self.page.rows.get(i) else {
             return div().into_any_element();
@@ -234,8 +250,8 @@ impl Help {
         let gap = match (&row, before) {
             (Row::Start | Row::Asked(_), _) => 0.,
             _ if who.is_some() => 20.,
-            (Row::Words(key, _), Some(Row::Words(before, _))) if key == before => 0.,
-            (Row::Said(i, n, _), Some(Row::Said(before, line, _))) if (i, n) == (before, line) => 0.,
+            (Row::Words(key, n), _) if *n > 0 => self.above(Text::Words(*key), *n),
+            (Row::Said(i, line, n), _) if *n > 0 => self.above(Text::Said(*i, *line), *n),
             (Row::Step(_), Some(Row::Step(_))) => 2.,
             _ => 12.,
         };
@@ -244,12 +260,12 @@ impl Help {
             Row::Start => return div().child(self.start(window, cx)).into_any_element(),
             Row::Asked(i) => return self.entry(*i, window, cx),
             Row::Then => self.then(cx),
-            Row::Said(i, line, piece) => self.said_then(*i, *line, piece, cx),
+            Row::Said(i, line, n) => self.said_then(*i, *line, *n, cx),
             Row::Cut => self.cut(cx),
             Row::Continue => self.continue_with(cx),
             Row::Offer => self.offered(window, cx),
             Row::LeftOut => caption_said("What came first was left out to save memory.", cx).into_any_element(),
-            Row::Words(key, piece) => self.words(*key, piece, cx),
+            Row::Words(key, n) => self.words(*key, *n, cx),
             Row::Item(key) | Row::Step(key) => self.item(*key, window, cx),
             Row::Working => self.working(cx),
             Row::Ending => self.ended(cx),
@@ -259,6 +275,14 @@ impl Help {
             .pt(rem_px(gap))
             .when(last, |d| d.pb(rem_px(20.)));
         div().id(("help-row", i)).child(said).into_any_element()
+    }
+}
+
+fn whole(text: &str) -> Block {
+    Block {
+        range: 0..text.len(),
+        kind: Kind::Plain,
+        goes_on: false,
     }
 }
 
@@ -299,22 +323,4 @@ pub(super) fn spoken_by(
             )
             .child(text),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_text_is_cut_into_pieces_that_hold_all_of_it() {
-        for text in ["ü ".repeat(9000), "ü".repeat(9000), "a line of a text\n".repeat(900)] {
-            let all = pieces(&text);
-            assert!(all.len() > 3 && all.iter().all(|p| p.len() <= 2 * PIECE + 8), "{all:?}");
-            for pair in all.windows(2) {
-                let between = &text[pair[0].end..pair[1].start];
-                assert!(["", " ", "\n"].contains(&between), "{between:?} is not shown");
-            }
-            assert_eq!((all[0].start, all.last().unwrap().end), (0, text.len()));
-        }
-    }
 }

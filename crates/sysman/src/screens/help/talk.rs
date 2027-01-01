@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use gpui::{
     AnyElement, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -11,6 +9,7 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::cards::{self, Part, detail, more_after};
+use super::page::Text;
 use super::written::looked_again;
 use super::{Help, Open};
 use crate::charts::format;
@@ -25,6 +24,7 @@ use crate::ui::widgets::inspector::{action, facts_card};
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::permission::{note, notice};
+use crate::ui::widgets::prose::{self, Kind};
 use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};
 use crate::ui::widgets::state::{spinner, to_copy};
 use crate::ui::widgets::text::{body, body_said, caption_said, footnote_said};
@@ -41,15 +41,20 @@ fn one_line(text: &str, cx: &App) -> Div {
     body(text.to_owned(), cx).min_w_0().truncate()
 }
 
+pub(super) fn drawn(block: Option<(Kind, String)>) -> AnyElement {
+    let block = block.map(|(kind, text)| prose::block("prose", kind, text));
+    div().children(block).into_any_element()
+}
+
 impl Help {
-    pub(super) fn words(&self, key: u64, piece: &Range<usize>, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn words(&self, key: u64, n: usize, cx: &Context<Self>) -> AnyElement {
         let talking = self.assistant.read(cx).talking.as_ref();
         let text = talking.and_then(|t| match &t.item(key)?.body {
-            Body::Words(words) => words.text.get(piece.clone()),
+            Body::Words(words) => Some(&*words.text),
             _ => None,
         });
-        // plain text: a link in it is not to be followed, nor a picture loaded
-        body_said(text.unwrap_or_default().trim_matches('\n').to_owned(), cx).into_any_element()
+        let block = text.and_then(|text| self.page.block(Text::Words(key), n, text));
+        drawn(block)
     }
 
     pub(super) fn item(&mut self, key: u64, window: &mut Window, cx: &Context<Self>) -> AnyElement {

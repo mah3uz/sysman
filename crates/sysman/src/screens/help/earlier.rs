@@ -1,11 +1,11 @@
-use std::ops::Range;
-
 use gpui::{AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div};
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 
 use super::answer::{AROUND, ELSE_OUTSIDE, FROM_LOG, LOOKED_AT, TRIES, TRY_OUTSIDE, next};
+use super::page::Text;
 use super::question::{self, full_day, split};
+use super::talk::drawn;
 use super::written::{MORE, PROMPT};
 use super::{CHECK_AGAIN, Help};
 use crate::data::asks::{About, Ask, By, Part};
@@ -51,18 +51,14 @@ impl Help {
         self.ask(said, question, None, cx);
     }
 
-    pub(super) fn said_then(&self, i: usize, line: usize, piece: &Range<usize>, cx: &App) -> AnyElement {
+    pub(super) fn said_then(&self, i: usize, line: usize, n: usize, cx: &App) -> AnyElement {
         let ask = self.assistant.read(cx).talk.text(i);
-        let Some(line) = ask.and_then(|ask| ask.talk.get(line)) else {
+        let Some(said) = ask.and_then(|ask| ask.talk.get(line)) else {
             return div().into_any_element();
         };
-        let text = line.text.get(piece.clone()).unwrap_or_default().trim_matches('\n');
-        match line.by {
-            By::Sysman => recorded(text, cx).into_any_element(),
-            By::User => body_said(text.to_owned(), cx)
-                .font_weight(theme(cx).weight_semibold)
-                .into_any_element(),
-            By::Assistant | By::Other => body_said(text.to_owned(), cx).into_any_element(),
+        match said.by {
+            By::Sysman => recorded(&said.text, cx).into_any_element(),
+            _ => drawn(self.page.block(Text::Said(i, line), n, &said.text)),
         }
     }
 

@@ -26,6 +26,7 @@ pub mod panel;
 pub mod permission;
 pub mod picture;
 pub mod popover;
+pub mod prose;
 pub mod range;
 pub mod ring;
 pub mod rows;

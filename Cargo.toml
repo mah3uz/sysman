@@ -30,7 +30,12 @@ zstd = { version = "0.14", default-features = false }
 # gpui-component pins gpui-pre exactly; any other version here would put two gpui copies in the graph.
 gpui = { package = "gpui-pre", version = "=0.3.7" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.7", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
-gpui-component = "=0.7.0"
+gpui-component = { version = "=0.7.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-python",
+    "tree-sitter-toml",
+    "tree-sitter-yaml",
+] }
 gpui-base = "=0.7.0"
 gpui-kit-assets = "=0.7.0"
 ignore = "0.4"

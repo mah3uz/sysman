@@ -1084,7 +1084,8 @@ impl Assistant {
             "none" => Vec::new,
             _ => made_up::choices,
         };
-        self.choices = Some((self.find)());
+        self.found = Some((self.find)());
+        self.choices = self.found.clone();
         self.gather(cx);
         let of = if scene.contains("before") { "talk" } else { scene };
         self.start = Box::new(move |_, first, files, _| Ok(made_up::talk(of, first, &files)));
