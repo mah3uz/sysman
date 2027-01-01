@@ -168,6 +168,7 @@ impl Change {
             Kind::Package(PackageChange::Removed) => "was removed",
             Kind::Package(PackageChange::Downgraded) => "went back to an older version",
             Kind::Package(PackageChange::Reinstalled) => "was installed again",
+            Kind::Package(PackageChange::InstalledOrUpgraded) if self.before.is_none() => "was installed or updated",
             Kind::Package(_) => "was updated",
             Kind::Kernel | Kind::Firmware => "changed",
             Kind::FileWritten => "was changed",

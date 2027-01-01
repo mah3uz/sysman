@@ -333,6 +333,7 @@ fn a_zypper_log_only_root_may_read_leaves_the_rpm_database_and_says_what_that_la
         short(&found),
         [(InstalledOrUpgraded, "kernel-default", None, Some("6.12-1.1"))]
     );
+    assert_eq!(found[0].what(), "was installed or updated (6.12-1.1)");
     assert_eq!(found[0].role, Some(Role::Kernel));
     assert_eq!(unread.len(), 2, "{unread:?}");
     assert!(unread[0].starts_with("/var/log/zypp could not be read"), "{unread:?}");
