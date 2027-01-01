@@ -28,11 +28,19 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::{app_icon, no_app_icon, service_icon};
 use crate::ui::widgets::mark::{count, count_said};
 use crate::ui::widgets::save::{Export, tabbed};
-use crate::ui::widgets::table::{self, Age, State, absent, absent_because, disclosure, number, text};
+use crate::ui::widgets::table::{self, Age, State, absent_because, disclosure, number, text};
 
 const ICON: f32 = 18.;
 const UNCOUNTED: &str = "The kernel counts no bytes for UDP";
 const FIRST_READING: &str = "Known from the second reading on";
+
+pub(super) fn no_tcp_figure(mut of: impl Iterator<Item = Proto>) -> &'static str {
+    if of.all(|p| p == Proto::Udp) {
+        "Only TCP connections have this"
+    } else {
+        "Not known"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Col {
@@ -104,6 +112,15 @@ impl Col {
 impl table::Col for Col {
     fn key(self) -> &'static str {
         self.label()
+    }
+
+    fn meaning(self) -> Option<&'static str> {
+        match self {
+            Self::RoundTrip => Some("Time for an answer to come back"),
+            Self::Retransmits => Some("Packets sent again because they seemed lost"),
+            Self::OpenFor => Some("With +, it was open before sysman looked"),
+            _ => None,
+        }
     }
 
     fn label(self) -> &'static str {
@@ -445,11 +462,21 @@ impl table::Rows for Talking {
             Col::RoundTrip if line.open.is_some() => blank(),
             Col::RoundTrip => match r.c.rtt_us {
                 Some(us) => number(round_trip(us), cx),
-                None => absent(col, cx).into_any_element(),
+                None => absent_because(
+                    row,
+                    col,
+                    no_tcp_figure(line.rows.iter().map(|&i| self.model.rows[i].c.proto)),
+                    cx,
+                ),
             },
             Col::Retransmits => match line.sum.retransmits {
                 Some(n) => number(n.to_string(), cx),
-                None => absent(col, cx).into_any_element(),
+                None => absent_because(
+                    row,
+                    col,
+                    no_tcp_figure(line.rows.iter().map(|&i| self.model.rows[i].c.proto)),
+                    cx,
+                ),
             },
             Col::Owner => match self.same(line, |r| r.owner.clone()) {
                 Some(owner) => text(owner.unwrap_or_default(), colour),

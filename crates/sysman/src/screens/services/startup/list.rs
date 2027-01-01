@@ -15,8 +15,8 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::app_icon::{RowLooks, card, no_app_icon};
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
-use crate::ui::widgets::table::{self, absent, number, text};
-use crate::ui::widgets::text::mono;
+use crate::ui::widgets::table::{self, number, text};
+use crate::ui::widgets::text::exact;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
@@ -220,6 +220,13 @@ impl Row {
 
     pub fn kind(&self) -> Option<Kind> {
         self.item().map(|i| i.kind)
+    }
+
+    fn why_blank(&self) -> &'static str {
+        match self.what {
+            What::Unread(_) => "This place could not be read",
+            What::Item(_) => "Not known",
+        }
     }
 
     pub fn name(&self) -> String {
@@ -587,7 +594,7 @@ impl table::Rows for StartupRows {
             return div().into_any_element();
         };
         let t = theme(cx);
-        let absent = || absent(col, cx).into_any_element();
+        let absent = || table::absent_because(row, col, r.why_blank(), cx);
         let quiet = |said: String| match said.is_empty() {
             true => absent(),
             false => text(said, t.text_secondary),
@@ -621,11 +628,9 @@ impl table::Rows for StartupRows {
             Col::Runs => match r.item() {
                 None => quiet(r.runs().to_owned()),
                 Some(i) if i.runs.is_empty() => absent(),
-                Some(i) => mono(i.runs.clone(), cx)
-                    .w_full()
-                    .truncate()
-                    .text_color(t.text_secondary)
-                    .into_any_element(),
+                Some(i) => {
+                    table::cut(exact(cx).w_full().text_color(t.text_secondary), i.runs.clone()).into_any_element()
+                }
             },
             Col::Kind => quiet(r.kind().map_or_else(String::new, |k| noun(k).to_owned())),
             Col::User => quiet(r.item().map_or_else(String::new, |i| i.user.clone())),

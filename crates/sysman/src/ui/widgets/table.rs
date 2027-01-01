@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, ElementId, Empty, Entity, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledText, TextLayout, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::PopupMenu;
 use gpui_component::table::{Column, DataTable, TableDelegate, TableState};
@@ -44,6 +44,11 @@ pub trait Col: Copy + PartialEq + 'static {
 
     fn leads(self) -> bool {
         false
+    }
+
+    /// What the head means, where its word alone does not say.
+    fn meaning(self) -> Option<&'static str> {
+        None
     }
 }
 
@@ -287,14 +292,41 @@ pub fn number(text: impl Into<SharedString>, cx: &App) -> AnyElement {
 }
 
 pub fn text(text: impl Into<SharedString>, colour: Hsla) -> AnyElement {
-    div()
-        .w_full()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .text_color(colour)
-        .child(text.into())
-        .into_any_element()
+    cut(div().w_full().text_color(colour), text).into_any_element()
+}
+
+/// One line of `full` in `d`, which says it whole when pointed at only where it was cut.
+pub fn cut(d: Div, full: impl Into<SharedString>) -> Stateful<Div> {
+    let full = full.into();
+    let drawn = StyledText::new(full.clone());
+    let lost = lost(drawn.layout().clone(), full.clone());
+    d.min_w_0()
+        .truncate()
+        .id(ElementId::Name(full))
+        .child(drawn)
+        .tooltip(move |window, cx| match lost() {
+            Some(full) => Tooltip::new(full).build(window, cx),
+            None => cx.new(|_| Empty).into(),
+        })
+}
+
+/// `full`, if `layout` as last drawn does not show all of it.
+fn lost(layout: TextLayout, full: SharedString) -> impl Fn() -> Option<SharedString> {
+    move || (layout.text() != full.as_ref()).then(|| full.clone())
+}
+
+fn described(col: impl Col, sorted: Option<bool>) -> Option<SharedString> {
+    let sorted = sorted.map(|descending| {
+        if descending {
+            "Sorted, largest first"
+        } else {
+            "Sorted, smallest first"
+        }
+    });
+    match (sorted, col.meaning()) {
+        (Some(sorted), Some(meaning)) => Some(format!("{sorted}. {meaning}").into()),
+        (sorted, meaning) => sorted.or(meaning).map(Into::into),
+    }
 }
 
 pub fn absent(col: impl Col, cx: &App) -> Div {
@@ -378,12 +410,8 @@ impl<R: Rows> TableDelegate for Table<R> {
             .id(("th", col_ix))
             .role(Role::ColumnHeader)
             .aria_label(col.label())
-            .when(col == sort, |d| {
-                d.aria_description(if descending {
-                    "Sorted, largest first"
-                } else {
-                    "Sorted, smallest first"
-                })
+            .when_some(described(col, (col == sort).then_some(descending)), |d, said| {
+                d.aria_description(said)
             })
             .size_full()
             .flex()
@@ -399,11 +427,15 @@ impl<R: Rows> TableDelegate for Table<R> {
             .text_color(t.text)
             .child(
                 div()
+                    .id("label")
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(col.label()),
+                    .child(col.label())
+                    .when_some(col.meaning(), |d, meaning| {
+                        d.tooltip(move |window, cx| Tooltip::new(meaning).build(window, cx))
+                    }),
             )
             .when(col == sort, |d| {
                 d.child(
@@ -456,6 +488,7 @@ impl<R: Rows> TableDelegate for Table<R> {
     fn render_td(&mut self, row: usize, col_ix: usize, _: &mut Window, cx: &mut Context<State<R>>) -> impl IntoElement {
         let col = self.cols[col_ix];
         div()
+            .id(("td", col_ix))
             .size_full()
             .min_w_0()
             .flex()
@@ -583,6 +616,65 @@ mod tests {
     fn a_column_at_its_least_does_not_push_the_last_one_out_of_sight() {
         assert_eq!(widths(&COLS, 480., 1.), [200., 200., 80.]);
         assert_eq!(widths(&COLS, 1480., 1.), [400., 1000., 80.]);
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    struct Said;
+
+    impl Col for Said {
+        fn key(self) -> &'static str {
+            ""
+        }
+
+        fn label(self) -> &'static str {
+            "FDs"
+        }
+
+        fn width(self) -> f32 {
+            80.
+        }
+
+        fn meaning(self) -> Option<&'static str> {
+            Some("Open files and connections")
+        }
+    }
+
+    #[test]
+    fn a_head_says_what_it_means_beside_how_it_is_sorted() {
+        assert_eq!(described(Said, None).as_deref(), Some("Open files and connections"));
+        assert_eq!(
+            described(Said, Some(true)).as_deref(),
+            Some("Sorted, largest first. Open files and connections")
+        );
+        assert_eq!(described(Of::Name, None), None);
+    }
+
+    type Lost = Box<dyn Fn() -> Option<SharedString>>;
+
+    struct Two(std::rc::Rc<std::cell::RefCell<Vec<Lost>>>);
+
+    impl gpui::Render for Two {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let full = SharedString::from("a command line that goes on and on and on");
+            self.0.borrow_mut().clear();
+            let cells = [40., 2000.].map(|width| {
+                let drawn = StyledText::new(full.clone());
+                self.0
+                    .borrow_mut()
+                    .push(Box::new(lost(drawn.layout().clone(), full.clone())));
+                div().w(px(width)).truncate().child(drawn)
+            });
+            div().children(cells)
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_text_that_is_cut_is_said_whole(cx: &mut gpui::TestAppContext) {
+        let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Two(held.clone()));
+        cx.run_until_parked();
+        let said: Vec<bool> = held.borrow().iter().map(|lost| lost().is_some()).collect();
+        assert_eq!(said, [true, false]);
     }
 
     #[test]

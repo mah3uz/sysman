@@ -360,3 +360,25 @@ fn every_thing_to_press_in_services_is_named_and_a_row_is_one_sentence(cx: &mut 
     let row = services.read_with(cx, |this, cx| this.rows(cx).name(0, cx));
     assert!(row.starts_with("z, failed"), "{row}");
 }
+
+#[test]
+fn a_dash_and_a_word_of_systemd_say_why_only_where_it_is_known() {
+    use super::list::{Col, explained, why_blank};
+
+    let mut unit = Unit {
+        kind: "service".into(),
+        active: "inactive".into(),
+        ..Unit::default()
+    };
+    assert_eq!(why_blank(&unit, Col::Memory), "It is not running");
+    unit.active = "active".into();
+    assert_eq!(why_blank(&unit, Col::Memory), "Not known");
+    unit.kind = "socket".into();
+    assert_eq!(why_blank(&unit, Col::Restarts), "Only services are restarted");
+
+    assert_eq!(
+        explained("static", false).as_deref(),
+        Some("Only when something asks for it")
+    );
+    assert_eq!(explained("enabled", false), None);
+}
