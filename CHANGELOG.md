@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 - 2027-01-01
+
 A recorded history is converted in the background after the update, and sysman 0.3.0 cannot open it afterwards. See
 "The collector and its history" below.
 
