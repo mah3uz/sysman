@@ -48,7 +48,6 @@ use crate::ui::widgets::text::{caption, caption_said};
 const SHOWN: usize = 8;
 /// How many programs that move something now and are not on record yet take the last of those places.
 const LATE: usize = 3;
-const ROW: f32 = line(BODY) + 15.;
 const ICON: f32 = 16.;
 /// The least room, at the default text size, for both panels side by side, and for a bar beside its name.
 const BESIDE: f32 = 860.;
@@ -379,7 +378,7 @@ impl Network {
 
         let answer = match self.usage.answer.as_ref().filter(|(of, _)| *of == self.period) {
             None => {
-                let wait = || holder().child(reading("Reading past connections…", cx));
+                let wait = || holder(wide).child(reading("Reading past connections…", cx));
                 return pair(used().child(wait()).children(hint()), talked().child(wait()));
             }
             Some((_, answer)) => answer,
@@ -395,8 +394,8 @@ impl Network {
             },
             Err(problem) => records::problem(problem, cx),
         };
-        let nothing = holder().child(nothing);
         if !helps {
+            let nothing = div().flex().py(rem_px(16.)).child(nothing);
             return div().child(used().child(nothing).children(hint()));
         }
         let idle = moving.is_empty();
@@ -407,7 +406,10 @@ impl Network {
                 d.child(caption_said("No program is sending or receiving", cx))
             })
             .children(self.program_rows(&lines(&[], moving), 0, shape, cx));
-        pair(used().child(holder().child(now)), talked().child(nothing))
+        pair(
+            used().child(holder(wide).child(now)),
+            talked().child(holder(wide).child(nothing)),
+        )
     }
 
     fn used(&self, a: &Answer, moving: Vec<Moving>, shape: Shape, cx: &App) -> Div {
@@ -429,7 +431,7 @@ impl Network {
                 .children(self.program_rows(&lines, a.sum.rx + a.sum.tx, shape, cx));
         section_with(IconName::AppWindow, USED, sum, cx)
             .child(
-                holder()
+                holder(shape.wide)
                     .child(list)
                     .children(rest("usage-more-programs", left, a.period, cx)),
             )
@@ -486,7 +488,7 @@ impl Network {
                 (Some(p), None) => p.icon(&icons),
                 (None, None) => who_icon(None, &icons, ICON),
             };
-            line_row(("usage-program", i), said, cx)
+            line_row(("usage-program", i), said, wide, cx)
                 .on_click(move |_, _, cx| navigate(tab, view, link.clone(), cx))
                 .child(icon)
                 .child(named(
@@ -522,18 +524,28 @@ impl Network {
         let t = theme(cx);
         let icons = Icons::index(cx);
         let whole = a.sum.rx + a.sum.tx;
-        let width = if wide { 11. } else { 8.5 } * BODY;
+        let width = if wide { 11. } else { 9.75 } * BODY;
         let row = |(i, p): (usize, &Peer)| {
             let mostly = a.programs.get(p.mostly);
             let by = mostly.map_or_else(SharedString::default, |p| p.name.clone());
             let note = p.note();
+            // beside a long name there is no room for the count, which the tooltip has
+            let owned = matches!(p.who, Talked::Owner(_));
             let words = note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
             let said = format!("{}{words}, {}, mostly by {by}", p.name(), told(p.moved, whole));
             let (tab, view, link) = context::talked(p.who.clone(), a.period);
             let bytes = p.moved.bytes().map(|(rx, tx)| rx + tx);
-            line_row(("usage-peer", i), said, cx)
+            line_row(("usage-peer", i), said, wide, cx)
                 .on_click(move |_, _, cx| navigate(tab, view, link.clone(), cx))
-                .child(named(p.name(), note, 25. * BODY, Some(p.moved), whole, wide, cx))
+                .child(named(
+                    p.name(),
+                    note.filter(|_| wide || !owned),
+                    25. * BODY,
+                    Some(p.moved),
+                    whole,
+                    wide,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -562,7 +574,7 @@ impl Network {
         let sum = format!("{over} · {}", plural(a.addresses, "address", "addresses"));
         section_with(IconName::Waypoints, TALKED, sum, cx)
             .child(
-                holder()
+                holder(wide)
                     .child(
                         list(cx)
                             .child(head)
@@ -606,8 +618,13 @@ fn told(moved: Moved, whole: u64) -> String {
     format!("{} received and {} sent, {share} of all", size(rx), size(tx))
 }
 
-fn holder() -> Div {
-    div().flex().flex_col().min_h(rem_px((SHOWN + 1) as f32 * ROW))
+/// A bar below its name has to stay nearer to it than to the next one.
+fn height(wide: bool) -> f32 {
+    line(BODY) + if wide { 15. } else { 23. }
+}
+
+fn holder(wide: bool) -> Div {
+    div().flex().flex_col().min_h(rem_px((SHOWN + 1) as f32 * height(wide)))
 }
 
 fn list(cx: &App) -> Div {
@@ -635,7 +652,12 @@ fn head(cx: &App) -> Div {
 fn program_head(Shape { recorded, helps, wide }: Shape, cx: &App) -> Div {
     let t = theme(cx);
     let label = |width: f32, text: &str| end(width, cx).child(caption_label(text, cx));
-    let keyed = |fill: Hsla, text: &str| label(AMOUNT, text).gap(rem_px(5.)).child(square(fill));
+    let keyed = |fill: Hsla, text: &str| {
+        end(AMOUNT, cx)
+            .gap(rem_px(5.))
+            .child(square(fill))
+            .child(caption_label(text, cx))
+    };
     head(cx)
         .child(div().flex_1().child(caption_label("Program", cx)))
         .when(recorded, |d| {
@@ -647,16 +669,15 @@ fn program_head(Shape { recorded, helps, wide }: Shape, cx: &App) -> Div {
         .when(helps && !wide, |d| d.child(label(RATE, "Now")))
 }
 
-fn line_row(id: (&'static str, usize), said: String, cx: &App) -> Stateful<Div> {
+fn line_row(id: (&'static str, usize), said: String, wide: bool, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     let words = said.clone();
     stop(cells(cx).id(id), said, t.blue)
-        .h(rem_px(ROW))
+        .h(rem_px(height(wide)))
         .flex_shrink_0()
         .rounded(rem_px(4.))
         .cursor_pointer()
         .hover(|d| d.bg(t.card_hover))
-        .focus_visible(|d| d.bg(t.card_hover))
         .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
 }
 
@@ -676,8 +697,8 @@ fn named(
         .items_baseline()
         .min_w_0()
         .gap(rem_px(7.))
-        .child(div().min_w_0().truncate().child(name))
-        .children(note.map(|n| caption(n, cx).flex_shrink_0().text_color(t.text_tertiary)));
+        .child(div().flex_shrink_0().max_w_full().truncate().child(name))
+        .children(note.map(|n| caption(n, cx).min_w_0().truncate().text_color(t.text_tertiary)));
     let bar = moved
         .filter(|m| m.bytes().is_some())
         .map(|m| meter([(t.green, m.rx), (t.red, m.tx)], whole, cx));
@@ -719,6 +740,7 @@ fn rest(id: &'static str, left: usize, over: Period, cx: &App) -> Option<impl In
     (left > 0).then(|| {
         ring(more(id, text, cx), theme(cx).blue)
             .self_start()
+            .px_0()
             .rounded(rem_px(4.))
             .on_click(move |_, _, cx| navigate(tab, view, link.clone(), cx))
             .test_support()
