@@ -2098,7 +2098,8 @@ mod tests {
         for ns in [later, later + 1] {
             kernel.send(&exec(ns, 72)).unwrap();
         }
-        drop(stop);
+        // a program that another test starts holds a copy for a moment, so closing it may come late
+        stop.shutdown(std::net::Shutdown::Both).unwrap();
         assert_eq!(serve(l, stopped, t, tx), None);
         let told: Vec<_> = rx
             .recv()
