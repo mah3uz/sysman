@@ -474,8 +474,9 @@ impl History {
                 .tooltip(move |window, cx| Tooltip::new(word).build(window, cx))
         });
         let (opens, points, menu) = (id.clone(), id.clone(), cx.entity().downgrade());
+        // while it is saved a conversation can be here twice, and two rows of one id share whether they are pointed at
         listed(
-            format!("history-{id}"),
+            format!("history-{i}-{id}"),
             title.clone(),
             is(&self.seen.shown),
             by_keys,
