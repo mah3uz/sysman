@@ -39,7 +39,7 @@ use crate::ui::widgets::text::{caption, caption_said, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 
-pub(super) const FACT_LABEL: f32 = 84.;
+pub(super) const FACT_LABEL: f32 = 98.;
 pub(super) const RUNS: usize = 12;
 const RUN_LINES: usize = 4;
 const NAMES: usize = 6;

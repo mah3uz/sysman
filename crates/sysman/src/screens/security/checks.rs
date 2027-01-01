@@ -28,8 +28,8 @@ use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::text::{body, caption, footnote};
 use crate::ui::widgets::toolbar::status_bar;
 
-const LABELS: (f32, f32) = (60., 112.);
-const LETTER: f32 = 7.;
+const LABELS: (f32, f32) = (70., 132.);
+const LETTER: f32 = 8.;
 const EVIDENCE: usize = 16;
 
 /// How a row is told: an ignored one keeps its state but is no longer counted with it.

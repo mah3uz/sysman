@@ -81,7 +81,7 @@ use similar::Similar;
 use strip::Strip;
 use suggest::Suggest;
 
-const SIDEBAR: Widths = Widths::new(224., 184., 340.);
+const SIDEBAR: Widths = Widths::new(244., 200., 360.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
 const BUCKETS: usize = 120;
 const LANE_BUCKETS: usize = 240;

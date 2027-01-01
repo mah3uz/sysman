@@ -59,7 +59,7 @@ use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector as panel};
 
-const SIDEBAR: Widths = Widths::new(184., 160., 340.);
+const SIDEBAR: Widths = Widths::new(200., 176., 360.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
 /// A list with less width, in rems, spares the room the names under its chart would take.
 const NARROW: f32 = 28.;

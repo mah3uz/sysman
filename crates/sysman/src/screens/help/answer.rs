@@ -34,7 +34,7 @@ use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};
 use crate::ui::widgets::text::{body_said, caption_said, footnote_said};
 
-const FACT_LABEL: f32 = 130.;
+const FACT_LABEL: f32 = 152.;
 pub(super) const WHY: &str = "Why sysman thinks so";
 pub(super) const FROM_LOG: &str = "From the log";
 pub(super) const AROUND: &str = "Around that time in the log";

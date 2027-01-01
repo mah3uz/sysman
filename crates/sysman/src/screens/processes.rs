@@ -68,7 +68,7 @@ use crate::ui::views::{self, View};
 use crate::ui::widgets;
 use crate::ui::widgets::app_icon::{self, app_icon};
 use crate::ui::widgets::button;
-use crate::ui::widgets::card::{card, card_name};
+use crate::ui::widgets::card::{card, card_name, value_row};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hint::helper_hint;
@@ -2403,26 +2403,6 @@ impl Processes {
     }
 }
 
-/// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
-fn value_row(value: String, detail: Option<String>, cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_row()
-        .items_baseline()
-        .gap(rem_px(6.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(t.card_value)
-                .font_weight(t.weight_semibold)
-                .font_features(t.numbers.clone())
-                .child(value),
-        )
-        .child(div().flex_1())
-        .children(detail.map(|d| caption(d, cx).min_w_0().truncate().font_features(t.numbers.clone())))
-}
-
 impl Processes {
     fn expand(&self, card: Card) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
         opener(self.me.clone(), card, |this, card, cx| Some(this.detail(*card, cx)))
@@ -2845,7 +2825,7 @@ impl Processes {
                         }),
                 )
                 .when(open, |d| {
-                    d.child(facts_card(cx).children(why.evidence.iter().map(|(k, v)| fact(k, v.clone(), 84., cx))))
+                    d.child(facts_card(cx).children(why.evidence.iter().map(|(k, v)| fact(k, v.clone(), 98., cx))))
                 })
         });
         Some(
@@ -2909,7 +2889,7 @@ impl Processes {
         } else {
             None
         };
-        let kv = |label: &'static str, value: String| fact(label, value, 64., cx);
+        let kv = |label: &'static str, value: String| fact(label, value, 76., cx);
         let why = self.why_section(running, this.clone(), cx);
         let what = self
             .what

@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(halves("node_modules"), Some(("node_", "modules")));
         assert_eq!(halves("rootfs.img"), Some(("rootfs", ".img")));
         assert_eq!(halves(".cache"), None, "a hidden folder's dot belongs to its name");
-        assert_eq!(names(&made("captain-nemo", 36.)), ["captain-", "nemo"]);
+        assert_eq!(names(&made("captain-nemo", 40.)), ["captain-", "nemo"]);
         for r in 1..200 {
             for part in names(&made("incrementalcompilation", r as f32)) {
                 let cut = part.ends_with('…');

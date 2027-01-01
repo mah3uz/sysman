@@ -35,7 +35,7 @@ const PROGRAMS: usize = 12;
 const FILES: usize = 10;
 const NOTES: usize = 3;
 const DAY_US: u64 = 86_400_000_000;
-const LABEL_WIDTH: f32 = 72.;
+const LABEL_WIDTH: f32 = 86.;
 const INDENT: f32 = 24.;
 const RIGHTS: &str = "Needs administrator rights";
 

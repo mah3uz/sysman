@@ -9,9 +9,9 @@ use crate::charts::trend::{dot, monotone, runs};
 use crate::data::history::Bucket;
 use crate::ui::theme::theme;
 
-pub const HEIGHT: Pixels = px(57.);
+pub const HEIGHT: Pixels = px(60.);
 /// Room above the line for the caption.
-const TOP: Pixels = px(17.);
+const TOP: Pixels = px(20.);
 
 /// Everything the built strokes depend on besides the data, which is compared by identity.
 type Key = ((f64, f64), f64, f64, Option<f64>, bool, Option<f64>, Bounds<Pixels>);

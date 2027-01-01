@@ -417,11 +417,11 @@ impl Cases {
             .aria_label(said)
             .on_click(cx.listener(move |this, _, _, cx| this.select(Some(i), cx)))
             .child(row_mark(tone, t))
-            .child(cell(day, 56., cx))
+            .child(cell(day, 64., cx))
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(name))
             .when(wide, |d| d.child(cell(what, 190., cx).truncate()))
-            .child(status(tone.colour(t), word).w(rem_px(112.)).flex_shrink_0())
+            .child(status(tone.colour(t), word).w(rem_px(132.)).flex_shrink_0())
             .test_support()
             .into_any_element()
     }

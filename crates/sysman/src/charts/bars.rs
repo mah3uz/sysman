@@ -4,8 +4,8 @@ use gpui::{ElementId, px, relative};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows::ROW;
 
-const LABEL: f32 = 170.;
-const COUNT: f32 = 52.;
+const LABEL: f32 = 196.;
+const COUNT: f32 = 60.;
 const THICK: f32 = 9.;
 
 pub struct Bar<const N: usize> {

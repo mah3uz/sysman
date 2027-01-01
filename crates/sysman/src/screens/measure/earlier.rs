@@ -259,8 +259,8 @@ impl Measure {
                 ))
         };
         let row = || div().flex().flex_row().items_start().gap(rem_px(14.)).text_size(t.body);
-        let label = || div().w(rem_px(112.)).flex_shrink_0();
-        let change = || div().w(rem_px(130.)).flex_shrink_0();
+        let label = || div().w(rem_px(132.)).flex_shrink_0();
+        let change = || div().w(rem_px(152.)).flex_shrink_0();
         let rows = beside(before, after, &found.differences).into_iter().map(|line| {
             let Beside {
                 what,

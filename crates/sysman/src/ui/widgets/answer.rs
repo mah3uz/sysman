@@ -98,8 +98,8 @@ pub fn log_line(
         .text_size(t.caption)
         .font_features(t.numbers.clone())
         .child(row_mark(tone, t))
-        .child(cell(at, 54., cx))
-        .child(cell(from, 80., cx).truncate())
+        .child(cell(at, 60., cx))
+        .child(cell(from, 90., cx).truncate())
         .child(mono(text, cx).flex_1().min_w_0().truncate())
 }
 

@@ -27,7 +27,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::{inspector, section, sections, state_line};
 use crate::ui::widgets::text::{caption, mono};
 
-const KEY_WIDTH: f32 = 140.;
+const KEY_WIDTH: f32 = 160.;
 /// Every entry is sent a little before it is received; from here on the difference can matter.
 const LATE_US: u64 = 1000;
 

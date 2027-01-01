@@ -30,7 +30,7 @@ use crate::ui::widgets::ring::{field_ring, tab_leaves};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, footnote_said};
 
-const LABEL: f32 = 124.;
+const LABEL: f32 = 146.;
 /// More names than this have no room beside each other in a narrow window.
 const BESIDE: usize = 3;
 

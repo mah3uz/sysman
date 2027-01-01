@@ -23,7 +23,7 @@ use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::{caption, key_value};
 
-const LABEL: f32 = 76.;
+const LABEL: f32 = 90.;
 const TIMES: usize = 20;
 const SOURCES: usize = 10;
 const SECOND: u64 = 1_000_000;

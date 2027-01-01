@@ -22,7 +22,7 @@ use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::timeline::{self, LANE, Lanes, brushable, lane_label, mark_at, mark_tip};
 
-const LABELS: f32 = 128.;
+const LABELS: f32 = 148.;
 const FLAGS: f32 = 15.;
 /// Between a boot rule and its label.
 const FLAG_MARGIN: f32 = 4.;

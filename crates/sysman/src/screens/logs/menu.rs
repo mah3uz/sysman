@@ -8,7 +8,7 @@ use super::{Logs, chips, line_key, model};
 use crate::data::logs::Part;
 use crate::ui::theme::{rem_px, theme};
 
-const NAME_WIDTH: f32 = 74.;
+const NAME_WIDTH: f32 = 88.;
 const VALUE_WIDTH: f32 = 300.;
 const NO_SESSION: &str = "4294967295";
 

@@ -56,7 +56,7 @@ const DRAIN_EVERY: Duration = Duration::from_millis(250);
 const SELECTED_EVERY: Duration = Duration::from_secs(5);
 const RUNNING_EVERY: Duration = Duration::from_secs(30);
 const LANES: usize = 4;
-const LANE_LABELS: f32 = 220.;
+const LANE_LABELS: f32 = 244.;
 const TICK_ROOM: f32 = 60.;
 
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -27,7 +27,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 
-const FACT_LABEL: f32 = 84.;
+const FACT_LABEL: f32 = 98.;
 const RUNS: usize = 12;
 const RUN_LINES: usize = 5;
 const CARDS: usize = 12;

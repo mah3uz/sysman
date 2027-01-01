@@ -27,9 +27,9 @@ pub(super) const REACHES: [(Reach, &str); 4] = [
     (Reach::Within(10 * SECOND), "±10 s"),
     (Reach::Within(60 * SECOND), "±1 min"),
 ];
-const OFFSET_WIDTH: f32 = 58.;
-const CLOCK_OFFSET_WIDTH: f32 = 82.;
-const SOURCE_WIDTH: f32 = 78.;
+const OFFSET_WIDTH: f32 = 68.;
+const CLOCK_OFFSET_WIDTH: f32 = 98.;
+const SOURCE_WIDTH: f32 = 92.;
 const TIP_CHARS: usize = 1000;
 
 /// One entry near the selected one, measured from it.

@@ -827,7 +827,7 @@ impl Disk {
             .child(
                 div()
                     .flex_1()
-                    .min_w(rem_px(180.))
+                    .min_w(rem_px(240.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))

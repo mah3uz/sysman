@@ -615,7 +615,7 @@ impl Network {
             let icons = Icons::index(cx);
             let rate_cell = |arrow: IconName, color: Hsla, bps: Option<u64>| {
                 div()
-                    .w(rem_px(96.))
+                    .w(rem_px(104.))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -629,7 +629,7 @@ impl Network {
                             .child(rate(bps)),
                     )
             };
-            let row = || div().h(rem_px(18.)).flex_shrink_0();
+            let row = || div().h(rem_px(20.)).flex_shrink_0();
             // Every slot is drawn even when empty, so the panels below stay put as apps come and go.
             let empty = TOP_APPS.saturating_sub(top.len().max(1));
             let first = top.is_empty().then(|| {
@@ -741,7 +741,7 @@ impl Network {
                 .text_size(t.body)
                 .child(
                     div()
-                        .w(rem_px(34.))
+                        .w(rem_px(40.))
                         .flex_shrink_0()
                         .text_color(t.text_tertiary)
                         .child(label),

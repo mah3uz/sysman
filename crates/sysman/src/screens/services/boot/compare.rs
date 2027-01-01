@@ -43,7 +43,7 @@ use crate::ui::widgets::toolbar::toolbar;
 
 const FIRST: usize = 6;
 const MOST: usize = 100;
-const LABEL: f32 = 190.;
+const LABEL: f32 = 220.;
 const UNFINISHED: usize = 10;
 
 pub(super) type Found = Result<Comparison, String>;

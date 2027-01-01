@@ -1,4 +1,6 @@
-use gpui::{App, Hsla, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div};
+use gpui::{
+    App, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+};
 use gpui_base::TestSupportExt as _;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -9,6 +11,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::Block;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::panel::caption_label;
+use crate::ui::widgets::text::caption;
 
 pub fn metric_card<V: Into<SharedString>>(
     id: &'static str,
@@ -33,6 +36,32 @@ pub fn metric_card<V: Into<SharedString>>(
                 .child(value),
         )
         .child(spark)
+}
+
+/// A card's value, and a detail at the right or below it where the card is narrow.
+pub fn value_row(value: String, detail: Option<String>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(rem_px(6.))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(t.card_value)
+                .font_weight(t.weight_semibold)
+                .font_features(t.numbers.clone())
+                .child(value),
+        )
+        .children(detail.map(|d| {
+            caption(d, cx)
+                .ml_auto()
+                .max_w_full()
+                .truncate()
+                .font_features(t.numbers.clone())
+        }))
 }
 
 /// What a card with a chart says: the value now, then the lowest and highest the chart shows.
@@ -72,10 +101,9 @@ pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> impl Block 
             .flex()
             .flex_row()
             .items_center()
-            .gap(rem_px(5.))
+            .gap(rem_px(4.))
             .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(color))
-            .child(div().min_w_0().truncate().child(caption_label(label, cx)))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0().truncate().child(caption_label(label, cx)))
             .child(Icon::new(IconName::Info).xsmall().text_color(t.text_tertiary)),
     )
     .test_support()

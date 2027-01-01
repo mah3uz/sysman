@@ -8,8 +8,8 @@ use gpui_component::tooltip::Tooltip;
 
 use crate::ui::theme::{rem_px, theme};
 
-const LABEL: f32 = 84.;
-const CELL: f32 = 12.;
+const LABEL: f32 = 94.;
+const CELL: f32 = 13.;
 const FAINTEST: f32 = 0.16;
 const SHADES: usize = 5;
 

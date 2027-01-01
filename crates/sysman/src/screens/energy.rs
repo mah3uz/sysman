@@ -996,7 +996,7 @@ fn reading_row(
         .flex_row()
         .items_center()
         .gap(rem_px(8.))
-        .h(rem_px(18.))
+        .h(rem_px(20.))
         .text_size(t.body)
         .child(
             div()
@@ -1009,7 +1009,7 @@ fn reading_row(
         .child(div().w(rem_px(56.)).flex_shrink_0().children(spark))
         .child(
             div()
-                .w(rem_px(66.))
+                .w(rem_px(78.))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()

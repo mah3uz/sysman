@@ -251,7 +251,7 @@ impl Sheet {
         let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let cell = |text: SharedString, color: Hsla| {
             div()
-                .w(rem_px(96.))
+                .w(rem_px(108.))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()

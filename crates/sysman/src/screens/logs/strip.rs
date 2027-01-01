@@ -33,7 +33,7 @@ const SPLITS: [Option<Field>; 5] = [
     Some(Field::User),
     Some(Field::Category),
 ];
-const AXIS: f32 = 34.;
+const AXIS: f32 = 44.;
 pub(super) const ERRORS_LEAST: f32 = 3.;
 const UNLIT: f32 = 0.25;
 /// The room the list has once the count of its entries can be read beside the ranges; the sidebar has it too.

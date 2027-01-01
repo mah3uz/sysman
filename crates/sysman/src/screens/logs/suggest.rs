@@ -19,7 +19,7 @@ use crate::ui::widgets::popover::{dropdown, option};
 use crate::ui::widgets::text::caption;
 
 const MOST: usize = 10;
-const NAME_WIDTH: f32 = 64.;
+const NAME_WIDTH: f32 = 76.;
 /// The keys a plain word is looked for in.
 const LOOKED_IN: [Field; 3] = [Field::App, Field::Unit, Field::User];
 

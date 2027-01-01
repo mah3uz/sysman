@@ -34,7 +34,7 @@ use crate::ui::widgets::text::caption;
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const CHART_HEIGHT: f32 = 130.;
-const STRIP_ROW: f32 = 9.;
+const STRIP_ROW: f32 = 12.;
 
 /// History and live rings of the series behind the selected item's page.
 #[derive(Default)]
@@ -197,7 +197,7 @@ fn kv(rows: Vec<(&str, Option<String>)>, t: &Theme) -> Div {
                     .gap(rem_px(12.))
                     .child(
                         div()
-                            .w(rem_px(130.))
+                            .w(rem_px(150.))
                             .flex_shrink_0()
                             .text_color(t.text_secondary)
                             .child(label.to_owned()),
@@ -667,7 +667,7 @@ impl Hardware {
                         .h(rem_px(STRIP_ROW))
                         .child(
                             div()
-                                .w(rem_px(26.))
+                                .w(rem_px(30.))
                                 .text_size(t.axis)
                                 .line_height(rem_px(STRIP_ROW))
                                 .text_color(t.text_tertiary)

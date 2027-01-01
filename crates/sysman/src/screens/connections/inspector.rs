@@ -32,7 +32,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::text::caption;
 
-pub(super) const LABEL: f32 = 76.;
+pub(super) const LABEL: f32 = 90.;
 const CHART_HEIGHT: f32 = 110.;
 const LISTED: usize = 40;
 

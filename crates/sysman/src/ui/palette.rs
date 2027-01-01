@@ -39,7 +39,7 @@ use sources::{Entry, Go, Kind, Source};
 const CARD: f32 = 16.;
 const WIDTH: f32 = 680.;
 const HEIGHT: f32 = 460.;
-const WORD: f32 = 74.;
+const WORD: f32 = 86.;
 const PAGE: isize = 12;
 
 struct Palette {

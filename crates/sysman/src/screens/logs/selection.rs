@@ -313,7 +313,7 @@ impl Logs {
     }
 }
 
-const LABEL: f32 = 60.;
+const LABEL: f32 = 72.;
 
 #[cfg(test)]
 mod tests {

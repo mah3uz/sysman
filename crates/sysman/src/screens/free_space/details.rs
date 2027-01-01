@@ -19,7 +19,7 @@ use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section, sections, title};
 use crate::ui::widgets::text::{footnote_said, said};
 
-const LABEL: f32 = 80.;
+const LABEL: f32 = 94.;
 
 /// A command or a path to take along.
 fn to_copy(id: String, text: String, name: &'static str, cx: &App) -> Div {

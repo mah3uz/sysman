@@ -60,7 +60,7 @@ use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::timeline::{self, Brush, Brushed, brushable};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 
-const SIDEBAR: Widths = Widths::new(208., 176., 320.);
+const SIDEBAR: Widths = Widths::new(228., 190., 340.);
 const INSPECTOR: Widths = Widths::new(336., 280., 560.);
 const SESSIONS_EVERY: Duration = Duration::from_secs(15);
 const PAUSED_POLL: Duration = Duration::from_secs(1);

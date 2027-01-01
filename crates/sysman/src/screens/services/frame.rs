@@ -21,7 +21,7 @@ use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Held, Rows, Table, selected_row};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
 
-const SIDEBAR: Widths = Widths::new(200., 176., 300.);
+const SIDEBAR: Widths = Widths::new(216., 190., 320.);
 const INSPECTOR: Widths = Widths::new(372., 300., 600.);
 const INSPECTOR_KEY: &str = "services.inspector";
 

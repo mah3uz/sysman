@@ -352,7 +352,7 @@ impl Theme {
             gap: sz(16.),
             panel_padding: sz(16.),
             card_padding_y: sz(11.),
-            card_padding_x: sz(13.),
+            card_padding_x: sz(12.),
             rail_width: sz(300.),
             rail_max_width: sz(440.),
 
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn each_text_size_scales_the_layout_with_the_text() {
         let regular = Theme::dark_at(TextSize::Regular);
-        assert_eq!(regular.caption, px(11.), "regular is the design as drawn");
+        assert_eq!(regular.caption, px(12.), "regular is the design as drawn");
         let bigger = Theme::dark_at(TextSize::Bigger);
         assert!(
             (bigger.caption / regular.caption - 1.15).abs() < 0.01,
@@ -561,7 +561,7 @@ mod tests {
             "padding grows with the text so proportions hold"
         );
         assert_eq!(
-            rem_px(11.).to_pixels(TextSize::Bigger.rem_size()),
+            rem_px(12.).to_pixels(TextSize::Bigger.rem_size()),
             bigger.caption,
             "rem sizes and tokens agree"
         );
@@ -569,6 +569,27 @@ mod tests {
             bigger.hairline_width, regular.hairline_width,
             "a hairline stays a hairline"
         );
+    }
+
+    #[test]
+    fn no_text_is_too_small_to_read_and_what_matters_more_is_larger() {
+        let t = Theme::dark_at(TextSize::Regular);
+        assert!(
+            [t.axis, t.card_label, t.small_caption]
+                .iter()
+                .all(|size| *size >= px(11.))
+        );
+        let order = [
+            t.small_caption,
+            t.caption,
+            t.body,
+            t.panel_title,
+            t.card_value,
+            t.large,
+            t.figure,
+        ];
+        assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
+        assert_eq!(t.page_title, t.card_value);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::ui::widgets::popover::{dropdown, option};
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::toolbar::search_field;
 
-const KIND: f32 = 62.;
+const KIND: f32 = 74.;
 const ICON: f32 = 16.;
 const IN_CHIP: f32 = 14.;
 /// Typing goes on; asking for every letter would read the history as often.

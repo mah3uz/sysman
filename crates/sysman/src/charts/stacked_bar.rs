@@ -48,7 +48,7 @@ pub fn stacked_bar(segments: Vec<Segment>, total: f64, cx: &App) -> impl IntoEle
                 .flex()
                 .flex_row()
                 .gap(rem_px(8.))
-                .child(div().mt(rem_px(3.)).size(rem_px(10.)).rounded(rem_px(3.)).bg(s.color))
+                .child(div().mt(rem_px(5.)).size(rem_px(10.)).rounded(rem_px(3.)).bg(s.color))
                 .child(
                     div()
                         .flex()

@@ -49,7 +49,7 @@ const LOW: f32 = 600.;
 const NARROW: f32 = 420.;
 const TICK_ROOM: f32 = 70.;
 /// The room beside the bar of the start where no column of the list has bars to line up with.
-const LABEL: f32 = 120.;
+const LABEL: f32 = 140.;
 const EDGE: f32 = 20.;
 
 #[derive(Debug, Clone, PartialEq)]

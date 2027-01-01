@@ -27,10 +27,10 @@ use crate::ui::widgets::text::mono;
 pub(super) const STALE: f32 = 0.6;
 const FADE: Duration = Duration::from_millis(160);
 
-pub(super) const TIME_WIDTH: f32 = 56.;
-pub(super) const DATED_TIME_WIDTH: f32 = 96.;
-pub(super) const SOURCE_WIDTH: f32 = 120.;
-const GAP_WIDTH: f32 = 82.;
+pub(super) const TIME_WIDTH: f32 = 58.;
+pub(super) const DATED_TIME_WIDTH: f32 = 112.;
+pub(super) const SOURCE_WIDTH: f32 = 134.;
+const GAP_WIDTH: f32 = 96.;
 
 /// Info and debug stay unmarked so the eye goes to what matters.
 pub(super) fn priority_tone(p: u8) -> Tone {

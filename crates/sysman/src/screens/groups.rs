@@ -1681,21 +1681,21 @@ impl Editor {
                             )
                             .child(
                                 div()
-                                    .w(rem_px(76.))
+                                    .w(rem_px(86.))
                                     .flex()
                                     .justify_end()
                                     .child(bytes(p.rss_bytes as f64)),
                             )
                             .child(
                                 div()
-                                    .w(rem_px(56.))
+                                    .w(rem_px(64.))
                                     .flex()
                                     .justify_end()
                                     .child(format!("{:.1}%", p.cpu_pct)),
                             )
                             .child(
                                 div()
-                                    .w(rem_px(56.))
+                                    .w(rem_px(64.))
                                     .flex()
                                     .justify_end()
                                     .text_color(t.text_secondary)

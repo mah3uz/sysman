@@ -1244,8 +1244,9 @@ impl Hardware {
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap(rem_px(8.))
+                        .gap_x(rem_px(8.))
                         .px(rem_px(12.))
                         .py(rem_px(8.))
                         .rounded(t.sub_radius)
@@ -1259,8 +1260,7 @@ impl Hardware {
                                 .font_weight(t.weight_medium)
                                 .child(cpu.driver.clone().unwrap_or_else(|| "Frequency".into())),
                         )
-                        .child(div().flex_1())
-                        .child(div().text_color(t.text_secondary).child(strip_text)),
+                        .child(div().ml_auto().text_color(t.text_secondary).child(strip_text)),
                 )
                 .child(
                     div()

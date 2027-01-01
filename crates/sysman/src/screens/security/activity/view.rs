@@ -51,13 +51,13 @@ use crate::ui::widgets::text::{caption, caption_said};
 use crate::ui::widgets::timeline::{self, brushable, chosen, tip};
 use crate::ui::widgets::toolbar::{inspector_button, status_bar, toolbar};
 
-const LABELS: f32 = 172.;
+const LABELS: f32 = 196.;
 const PAD: f32 = 14.;
 const LANE: f32 = 26.;
-const NOTE: f32 = 15.;
-const HEAD: f32 = 15.;
+const NOTE: f32 = 17.;
+const HEAD: f32 = 17.;
 const TIP: f32 = 380.;
-const FACT: f32 = 76.;
+const FACT: f32 = 90.;
 const HOURS_MOST: i64 = 48;
 const HOUR: i64 = 3600;
 const TIP_PARTS: usize = 1000;

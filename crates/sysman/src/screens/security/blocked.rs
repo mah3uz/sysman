@@ -18,7 +18,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::{State, banner, command, state};
 use crate::ui::widgets::text::{caption, key_value};
 
-const LABEL: f32 = 76.;
+const LABEL: f32 = 90.;
 const SOURCES: usize = 10;
 const ALL_COLS: f32 = 900.;
 const BY_TOO: f32 = 660.;

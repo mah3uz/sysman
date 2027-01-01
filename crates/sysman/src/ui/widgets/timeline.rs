@@ -22,7 +22,7 @@ const COLUMNS_HEIGHT: f32 = 76.;
 const COLUMN_MARK: f32 = 8.;
 const DOT: f32 = 4.;
 pub const COLUMN_MAX: f32 = 28.;
-pub const LANE: f32 = 17.;
+pub const LANE: f32 = 18.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
 const REACH: f32 = 6.;
 const MARK_MIN: f32 = 3.;
@@ -445,7 +445,8 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .relative()
-        .h(rem_px(11.))
+        .h(rem_px(14.))
+        .line_height(rem_px(14.))
         .children(at.into_iter().map(|(f, label)| {
             div()
                 .absolute()
