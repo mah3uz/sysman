@@ -365,6 +365,7 @@ mod tests {
             json!({ "kind": "execute", "rawInput": { "command": "ls", "additionalPermissions": { "network": true } } }),
             json!({ "kind": "execute", "rawInput": { "command": "ls\u{200b}" } }),
             json!({ "kind": "execute", "title": "ls\u{200b}" }),
+            json!({ "kind": "execute", "rawInput": { "command": "cat /etc/a\u{202e}b" } }),
             json!({ "kind": "execute", "rawInput": { "command": 7 } }),
             json!({ "kind": "execute", "rawInput": "ls" }),
             json!({ "kind": "execute" }),
