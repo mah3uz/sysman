@@ -509,7 +509,7 @@ impl History {
                 .ghost()
                 .xsmall()
                 .tab_stop(false)
-                .icon(Icon::new(IconName::Ellipsis))
+                .icon(Icon::new(IconName::EllipsisVertical))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_menu(&id, window);
@@ -526,8 +526,7 @@ impl History {
         let time = div().flex_1().min_w_0().truncate().child(format!(" · {when}"));
         let below = div()
             .child(stands.flex_shrink_0())
-            .child(time.font_features(t.numbers.clone()))
-            .children(button);
+            .child(time.font_features(t.numbers.clone()));
         let (opens, points, menu) = (id.clone(), id.clone(), cx.entity().downgrade());
         // while it is saved a conversation can be here twice, and two rows of one id share whether they are pointed at
         listed(
@@ -535,6 +534,7 @@ impl History {
             mark,
             title.clone(),
             below,
+            button,
             is_shown,
             by_keys,
             cx,

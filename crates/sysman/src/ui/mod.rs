@@ -101,6 +101,7 @@ gpui_kit_assets::icon_assets!(
         PanelLeft,
         PanelRight,
         Ellipsis,
+        EllipsisVertical,
         StepBack,
         StepForward,
         Pin,

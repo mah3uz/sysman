@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, App, Div, Entity, InteractiveElement, ParentElement, Pixels, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, TextRun, Window, div, prelude::FluentBuilder, px, transparent_black,
 };
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -22,6 +23,7 @@ const TITLE_LINE: f32 = line_height(BODY);
 const BELOW: f32 = line_height(CAPTION) + 6.;
 const LISTED_PAD: f32 = 6.;
 const LISTED_GAP: f32 = 8.;
+const LISTED_BUTTON: f32 = 20.;
 
 /// The ground of a left pane, for one where not all of it scrolls.
 pub fn pane(cx: &App) -> Div {
@@ -134,11 +136,13 @@ pub fn value_item(
 }
 
 /// An entry, as high as [`listed_size`] says, of a list that is one stop of Tab; `reached` is the one its keys are on.
+#[expect(clippy::too_many_arguments)]
 pub fn listed(
     id: impl Into<SharedString>,
     mark: AnyElement,
     title: impl Into<SharedString>,
     below: Div,
+    button: Option<Button>,
     selected: bool,
     reached: bool,
     cx: &App,
@@ -147,9 +151,8 @@ pub fn listed(
     let ring = if reached { t.blue } else { transparent_black() };
     plain_line(id, selected, cx)
         .h_full()
-        .items_start()
+        .items_center()
         .gap(rem_px(LISTED_GAP))
-        .pt(rem_px(LISTED_PAD))
         .border_1()
         .mx(px(-1.))
         .border_color(ring)
@@ -176,6 +179,15 @@ pub fn listed(
                         .text_color(t.text_secondary),
                 ),
         )
+        // the room is always kept, so that no title wraps anew under the pointer
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(rem_px(LISTED_BUTTON))
+                .flex()
+                .justify_center()
+                .children(button),
+        )
 }
 
 /// How high a [`listed`] entry of this title is in a list of this width, and whether its title is cut.
@@ -194,7 +206,7 @@ pub fn listed_size(title: &str, width: Pixels, window: &Window, cx: &App) -> (Pi
         strikethrough: None,
     };
     let scaled = |v: f32| rem_px(v).to_pixels(window.rem_size());
-    let room = width - scaled(ITEM_PAD * 2. + LISTED_GAP) - card_width(MARK, window);
+    let room = width - scaled(ITEM_PAD * 2. + LISTED_GAP * 2. + LISTED_BUTTON) - card_width(MARK, window);
     let texts = window.text_system();
     let shaped = texts.shape_text(title.to_owned().into(), t.body, &[run], Some(room), None);
     let lines = shaped.map_or(1, |all| all.iter().map(|line| line.wrap_boundaries().len() + 1).sum());

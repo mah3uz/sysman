@@ -886,7 +886,7 @@ stands and when: "Working…", "Waiting for you" in orange while a card is open,
 or "Stopped". The first two come from the running assistant, the others from the file:
 `Ask::unfinished` says whether the assistant was cut off, and in a file of before it, who
 spoke last. The one shown has a ground, the one under the pointer a weaker one, and the
-one with the keys a ring. Rename, Pin to top and Delete are in a menu: the "⋯" of these
+one with the keys a ring. Rename, Pin to top and Delete are in a menu: the "⋮" of these
 three, a right click, or F2 and Delete. `pinned` is in the conversation's file; a pinned
 one does not go after 30 days, and goes last when there are too many. Files are read off
 the UI thread. When no history is kept, or a file can't be read, a line at the foot
