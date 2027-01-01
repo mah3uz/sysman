@@ -1,12 +1,16 @@
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Global};
+use gpui::{AnyElement, App, AppContext, Context, Entity, EventEmitter, Global};
+use gpui_kit_assets::IconName;
 
-use crate::data::agent::local::{CHOSEN, Chosen, Local, NAME};
+use crate::data::agent::local::{CHOSEN, Chosen, Kind, Local, NAME};
 use crate::data::agent::need::{self, Assistant, State};
 use crate::data::assist::Choice;
+use crate::data::desktop::{Program, Who};
 use crate::data::logs::now_us;
 use crate::data::prefs::{Prefs, default_path};
+use crate::screens::processes::Icons;
+use crate::ui::widgets::app_icon::{app_icon, known_icon, no_app_icon};
 
 mod connect;
 pub mod local;
@@ -51,6 +55,26 @@ impl EventEmitter<Changed> for Assistants {}
 struct Shared(Entity<Assistants>);
 
 impl Global for Shared {}
+
+/// The card of an assistant by its name, and for a local model the one of the program that runs it.
+pub fn mark(name: &str, height: f32, cx: &App) -> AnyElement {
+    let icons = Icons::index(cx);
+    if name != NAME {
+        return app_icon(Program::new(&name.to_lowercase(), ""), &icons, height);
+    }
+    let local = cx.try_global::<Shared>().and_then(|all| all.0.read(cx).local());
+    let server = local.and_then(|local| {
+        let chosen = local.chosen.as_ref()?;
+        local.servers.iter().find(|server| server.address == chosen.server)
+    });
+    let program = server.map(|server| match server.kind {
+        Kind::Ollama => "ollama",
+        Kind::LmStudio => "lmstudio",
+        Kind::LlamaCpp => "llama-server",
+    });
+    let card = program.and_then(|name| known_icon(Who::Program(Program::new(name, "")), &icons, height));
+    card.unwrap_or_else(|| no_app_icon(IconName::Monitor, height))
+}
 
 pub fn assistants(cx: &mut App) -> Entity<Assistants> {
     if let Some(shared) = cx.try_global::<Shared>() {

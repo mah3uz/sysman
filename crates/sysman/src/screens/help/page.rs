@@ -2,24 +2,31 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, FollowMode, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
-    ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, ClipboardItem, Context, Div, FollowMode, InteractiveElement, IntoElement, ListAlignment,
+    ListOffset, ListState, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{Icon, Sizable};
+use gpui_kit_assets::IconName;
 
 use super::Asked;
 use super::assistant::Talking;
-use super::{COLUMN, Help, Question, earlier, question};
+use super::{COLUMN, Help, Question, SAID, earlier, question};
 use crate::data::asks::By;
-use crate::data::assist::{Body, CardState};
+use crate::data::assist::{Body, CardState, Item};
 use crate::data::logs::now_us;
-use crate::ui::theme::sizes::{BODY, line};
+use crate::ui::assistants::mark;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::layout::stacked_in;
+use crate::ui::widgets::button::named;
+use crate::ui::widgets::hairline;
 use crate::ui::widgets::prose::{self, Block, Kind, blocks};
 use crate::ui::widgets::text::{body_said, caption_said};
 
-const WHO: f32 = 5.75 * BODY;
-const LINE: f32 = line(BODY) + 4.;
+/// Of the mark beside a name.
+pub(super) const MARK: f32 = 18.;
+/// Before somebody else speaks.
+pub(super) const TURN: f32 = 26.;
 const OVERDRAW: f32 = 400.;
 
 /// A text of the page: what was kept of a question, or an item of the talk.
@@ -34,10 +41,10 @@ pub(super) enum Text {
 struct Cuts(HashMap<Text, (usize, Rc<[Block]>)>);
 
 impl Cuts {
-    fn of(&mut self, key: Text, text: &str, cut: impl Fn(&str) -> Vec<Block>) -> Rc<[Block]> {
+    fn of(&mut self, key: Text, text: &str) -> Rc<[Block]> {
         let known = self.0.entry(key).or_default();
         if known.0 != text.len() {
-            *known = (text.len(), cut(text).into());
+            *known = (text.len(), blocks(text).into());
         }
         known.1.clone()
     }
@@ -60,6 +67,10 @@ pub(super) enum Row {
     Words(u64, usize),
     /// One quiet line: a step, or a question that was answered.
     Step(u64),
+    /// The same of what was kept.
+    Did(usize, usize),
+    /// Below an answer, of which this is the last text.
+    Copy(Text),
     Working,
     Ending,
 }
@@ -68,6 +79,21 @@ struct Placed {
     row: Row,
     /// Who says it and since when, where that changes.
     who: Option<(SharedString, u64)>,
+}
+
+impl Row {
+    fn line(item: &Item) -> Self {
+        match item.body {
+            Body::Sent { .. } | Body::Found(_) => Self::Step(item.key),
+            _ => Self::Item(item.key),
+        }
+    }
+}
+
+impl Placed {
+    fn is_line(&self) -> bool {
+        matches!(self.row, Row::Step(_) | Row::Did(..))
+    }
 }
 
 pub(super) struct Page {
@@ -151,18 +177,31 @@ impl Help {
                 .iter()
                 .flat_map(|ask| ask.talk.iter().take(lives.unwrap_or(usize::MAX)));
             let mut last = None;
+            let mut answer = None;
             for (n, line) in lines.enumerate() {
-                let says = ask.map(|ask| earlier::who(ask, line.by)).unwrap_or_default();
-                let mut who = (last.as_ref() != Some(&says)).then(|| (says.clone(), line.at_us));
-                let cut = |text: &str| match line.by {
-                    By::Assistant | By::Other => blocks(text),
-                    _ => vec![whole(text)],
-                };
-                for (piece, _) in self.page.cuts.of(Text::Said(i, n), &line.text, cut).iter().enumerate() {
-                    row(Row::Said(i, n, piece), who.take());
+                let by_assistant = matches!(line.by, By::Assistant | By::Other);
+                let who = (by_assistant && last != Some(By::Assistant))
+                    .then(|| (earlier::who(ask, line.by), line.at_us));
+                if line.by == By::User || by_assistant {
+                    last = Some(if by_assistant { By::Assistant } else { By::User });
                 }
-                last = Some(says);
+                if earlier::is_did(line) {
+                    row(Row::Did(i, n), who);
+                    continue;
+                }
+                let of = Text::Said(i, n);
+                if !by_assistant {
+                    answer.take().map(|text| row(Row::Copy(text), None));
+                    row(Row::Said(i, n, 0), None);
+                    continue;
+                }
+                let mut who = who;
+                for piece in 0..self.page.cuts.of(of, &line.text).len() {
+                    row(Row::Said(i, n, piece), who.take());
+                    answer = Some(of);
+                }
             }
+            answer.map(|text| row(Row::Copy(text), None));
             if cut == Some(i + 1) {
                 row(Row::Cut, None);
             }
@@ -172,35 +211,40 @@ impl Help {
                 row(Row::LeftOut, None);
             }
             let name: SharedString = talking.assist.name.clone().into();
-            let (you, sysman): (SharedString, SharedString) = ("You".into(), "sysman".into());
-            let mut last: Option<SharedString> = None;
-            let mut waits = false;
+            let (mut spoke, mut waits, mut answer) = (false, false, None);
             for item in talking.assist.items() {
-                let says = match &item.body {
-                    Body::Sent { by_user: true, .. } => &you,
-                    Body::Sent { .. } | Body::Found(_) => &sysman,
-                    _ => &name,
-                };
-                let mut who = (last.as_ref() != Some(says)).then(|| (says.clone(), talking.at_us(item.key)));
+                let is_question = talking.asks(item);
+                let neither = matches!(item.body, Body::Sent { .. } | Body::Found(_) | Body::Notice(_));
+                let mut who = (!spoke && !neither).then(|| (name.clone(), talking.at_us(item.key)));
                 match &item.body {
                     // one after the other, so that a new one never takes the place of the one that is read
                     Body::Card(card) if card.state == CardState::Open && std::mem::replace(&mut waits, true) => {
                         continue;
                     }
                     Body::Words(words) => {
-                        let all = self.page.cuts.of(Text::Words(item.key), &words.text, blocks);
-                        for n in 0..all.len() {
+                        let of = Text::Words(item.key);
+                        let all = self.page.cuts.of(of, &words.text).len();
+                        for n in 0..all {
                             row(Row::Words(item.key, n), who.take());
                         }
-                        if all.is_empty() {
+                        if all == 0 {
                             continue;
                         }
+                        answer = Some(of);
                     }
                     Body::Step(_) => row(Row::Step(item.key), who),
                     Body::Card(card) if card.state != CardState::Open => row(Row::Step(item.key), who),
-                    _ => row(Row::Item(item.key), who),
+                    _ => {
+                        if is_question {
+                            answer.take().map(|text| row(Row::Copy(text), None));
+                        }
+                        row(if is_question { Row::Item(item.key) } else { Row::line(item) }, who);
+                    }
                 }
-                last = Some(says.clone());
+                spoke = !is_question && (spoke || !neither);
+            }
+            if !talking.working() {
+                answer.map(|text| row(Row::Copy(text), None));
             }
             if talking.ending().is_some() {
                 row(Row::Ending, None);
@@ -241,19 +285,69 @@ impl Help {
         }
     }
 
+    /// Whether the quiet line is joined with the one before and with the one after it.
+    fn joined(&self, i: usize) -> (bool, bool) {
+        let goes_on = |i: usize| {
+            let row = self.page.rows.get(i);
+            row.is_some_and(|row| row.is_line() && row.who.is_none())
+        };
+        let before = i.checked_sub(1).is_some_and(|i| self.page.rows[i].is_line());
+        (before && goes_on(i), goes_on(i + 1))
+    }
+
+    /// The texts of the answer that ends before the row `i`, as they were written.
+    fn answer_before(&self, i: usize, cx: &App) -> String {
+        let assistant = self.assistant.read(cx);
+        let mut all: Vec<&str> = vec![];
+        for placed in self.page.rows[..i].iter().rev() {
+            let text = match placed.row {
+                Row::Words(key, 0) => assistant.talking.as_ref().and_then(|t| match &t.item(key)?.body {
+                    Body::Words(words) => Some(&*words.text),
+                    _ => None,
+                }),
+                Row::Said(i, n, 0) => assistant.talk.text(i).and_then(|ask| Some(&*ask.talk.get(n)?.text)),
+                _ => None,
+            };
+            all.extend(text);
+            if placed.who.is_some() {
+                break;
+            }
+        }
+        all.reverse();
+        all.iter().map(|text| text.trim()).collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn copy_answer(&self, i: usize, cx: &Context<Self>) -> Div {
+        let copy = named(Button::new("help-copy-answer"), "Copy the answer")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Copy).text_color(theme(cx).text_secondary))
+            .debug_selector(|| "help-copy-answer".into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let text = this.answer_before(i, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }));
+        // the icon itself stands below the edge of the text
+        div().flex().ml(rem_px(-4.)).child(copy)
+    }
+
     pub(super) fn row(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(placed) = self.page.rows.get(i) else {
             return div().into_any_element();
         };
-        let (row, who) = (placed.row.clone(), placed.who.clone());
-        let before = i.checked_sub(1).map(|i| &self.page.rows[i].row);
-        let gap = match (&row, before) {
-            (Row::Start | Row::Asked(_), _) => 0.,
-            _ if who.is_some() => 20.,
-            (Row::Words(key, n), _) if *n > 0 => self.above(Text::Words(*key), *n),
-            (Row::Said(i, line, n), _) if *n > 0 => self.above(Text::Said(*i, *line), *n),
-            (Row::Step(_), Some(Row::Step(_))) => 2.,
-            _ => 12.,
+        let (row, who, is_line) = (placed.row.clone(), placed.who.clone(), placed.is_line());
+        let before = i.checked_sub(1).map(|i| &self.page.rows[i]);
+        let joined = self.joined(i);
+        let gap = match &row {
+            Row::Start | Row::Asked(_) => 0.,
+            _ if who.is_some() => TURN,
+            Row::Words(key, n) if *n > 0 => self.above(Text::Words(*key), *n),
+            Row::Said(i, line, n) if *n > 0 => self.above(Text::Said(*i, *line), *n),
+            Row::Copy(_) => 6.,
+            _ if is_line && joined.0 => 0.,
+            _ if self.is_question(&row, cx) => TURN,
+            _ if before.is_some_and(|b| self.is_question(&b.row, cx)) => 12.,
+            _ => 14.,
         };
         let last = i + 1 == self.page.rows.len();
         let inner = match &row {
@@ -261,66 +355,115 @@ impl Help {
             Row::Asked(i) => return self.entry(*i, window, cx),
             Row::Then => self.then(cx),
             Row::Said(i, line, n) => self.said_then(*i, *line, *n, cx),
+            Row::Did(i, line) => self.did_then(*i, *line, cx),
             Row::Cut => self.cut(cx),
             Row::Continue => self.continue_with(cx),
             Row::Offer => self.offered(window, cx),
             Row::LeftOut => caption_said("What came first was left out to save memory.", cx).into_any_element(),
             Row::Words(key, n) => self.words(*key, *n, cx),
             Row::Item(key) | Row::Step(key) => self.item(*key, window, cx),
+            Row::Copy(_) => self.copy_answer(i, cx).into_any_element(),
             Row::Working => self.working(cx),
             Row::Ending => self.ended(cx),
         };
-        let alone = self.page.rows.get(i + 1).is_none_or(|next| next.who.is_some());
-        let said = spoken_by(who, inner, stacked_in(self.across, window), alone, cx)
+        let inner = match is_line {
+            true => line_card(joined, cx).child(inner).into_any_element(),
+            false => inner,
+        };
+        let who = who.map(|(name, at_us)| {
+            let mark = mark(&name, MARK, cx);
+            speaker(mark, name, at_us, cx)
+        });
+        let said = column(cx)
             .pt(rem_px(gap))
-            .when(last, |d| d.pb(rem_px(20.)));
+            .when(last, |d| d.pb(rem_px(20.)))
+            .children(who)
+            .child(inner);
         div().id(("help-row", i)).child(said).into_any_element()
     }
-}
 
-fn whole(text: &str) -> Block {
-    Block {
-        range: 0..text.len(),
-        kind: Kind::Plain,
-        goes_on: false,
+    fn is_question(&self, row: &Row, cx: &App) -> bool {
+        let assistant = self.assistant.read(cx);
+        match *row {
+            Row::Item(key) => {
+                let talking = assistant.talking.as_ref();
+                talking.is_some_and(|t| t.item(key).is_some_and(|item| t.asks(item)))
+            }
+            Row::Said(i, n, _) => {
+                let line = assistant.talk.text(i).and_then(|ask| ask.talk.get(n));
+                line.is_some_and(|line| line.by == By::User)
+            }
+            _ => false,
+        }
     }
 }
 
-/// Who says it, beside the text or above it. `alone` when no other text of theirs follows.
-pub(super) fn spoken_by(
-    who: Option<(SharedString, u64)>,
-    text: impl IntoElement,
-    stacked: bool,
-    alone: bool,
-    cx: &App,
-) -> Div {
+/// What quiet lines stand in; those that follow each other share one.
+fn line_card((above, below): (bool, bool), cx: &App) -> Div {
     let t = theme(cx);
-    let name = who.map(|(name, at_us)| {
-        let at = question::when(at_us, now_us());
+    let mut card = hairline(div(), t.hairline_width)
+        .border_color(t.hairline)
+        .bg(t.card)
+        .when(!above, |d| d.rounded_t(t.sub_radius))
+        .when(!below, |d| d.rounded_b(t.sub_radius));
+    if above {
+        card.style().border_widths.top = Some(px(0.).into());
+    }
+    card
+}
+
+/// Above what somebody says.
+pub(super) fn speaker(mark: impl IntoElement, name: SharedString, at_us: u64, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(8.))
+        .pb(rem_px(8.))
+        .child(mark)
+        .child(body_said(name, cx).font_weight(t.weight_semibold))
+        .child(
+            caption_said(question::when(at_us, now_us()), cx)
+                .text_color(t.text_tertiary)
+                .font_features(t.numbers.clone()),
+        )
+}
+
+/// What the user says, apart from what answers it.
+pub(super) fn bubble(text: String, at_us: u64, files: Option<Div>, cx: &App) -> Div {
+    let t = theme(cx);
+    let text = (!text.is_empty()).then(|| {
         div()
-            .when(stacked, |d| d.flex().flex_row().items_baseline().gap(rem_px(8.)))
-            .child(
-                body_said(name, cx)
-                    .font_weight(t.weight_semibold)
-                    .text_color(t.text_secondary),
-            )
-            .child(caption_said(at, cx).font_features(t.numbers.clone()))
+            .id("help-said")
+            .max_w_full()
+            .max_h(rem_px(SAID))
+            .overflow_y_scroll()
+            .px(rem_px(14.))
+            .py(rem_px(9.))
+            .rounded(t.panel_radius)
+            .bg(t.blue.opacity(0.16))
+            .child(prose::words("help-own", text))
     });
-    let text = div().flex_1().min_w_0().child(text);
-    column(cx).flex().map(|d| match stacked {
-        true => d.flex_col().gap(rem_px(4.)).children(name).child(text.w_full()),
-        false => d
-            .flex_row()
-            .items_start()
-            .gap(rem_px(12.))
-            .child(
-                div()
-                    .w(rem_px(WHO))
-                    // or it would hold the next text away from a short first one
-                    .when(!alone, |d| d.h(rem_px(LINE)))
-                    .flex_shrink_0()
-                    .children(name),
-            )
-            .child(text),
-    })
+    let when = question::when(at_us, now_us());
+    let time = div()
+        .id("help-when")
+        .role(Role::Label)
+        .aria_label(format!("You, {when}"))
+        .text_size(t.caption)
+        .text_color(t.text_tertiary)
+        .font_features(t.numbers.clone())
+        .child(when);
+    div().flex().justify_end().child(
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(rem_px(4.))
+            .max_w(gpui::relative(0.82))
+            .min_w_0()
+            .children(text)
+            .children(files)
+            .child(time),
+    )
 }

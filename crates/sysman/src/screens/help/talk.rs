@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -9,16 +9,14 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::cards::{self, Part, detail, more_after};
-use super::page::Text;
+use super::page::{Text, bubble};
 use super::written::looked_again;
 use super::{Help, Open};
 use crate::charts::format;
 use crate::data::agent::State as Went;
 use crate::data::assist::{Body, CardState, Item, Matter, Notice, State, StepItem};
-use crate::data::desktop::{Program, Who};
-use crate::screens::processes::Icons;
+use crate::ui::assistants::mark;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::inspector::{action, facts_card};
 use crate::ui::widgets::mark::ToneColour as _;
@@ -33,12 +31,22 @@ const FIELD_RADIUS: gpui::Rems = rem_px(8.);
 const MOST_ROWS: usize = 8;
 pub(super) const YOU_ENDED: &str = "You ended the talk";
 
+pub(super) const SENT_FIRST: &str = "Sent the first message to ";
+
 pub(super) fn first_sent(name: &str) -> String {
-    format!("Sent the first message to {name}")
+    format!("{SENT_FIRST}{name}")
 }
 
 fn one_line(text: &str, cx: &App) -> Div {
     body(text.to_owned(), cx).min_w_0().truncate()
+}
+
+struct Sent {
+    first: bool,
+    own: String,
+    added: String,
+    files: Option<Div>,
+    at_us: u64,
 }
 
 pub(super) fn drawn(block: Option<(Kind, String)>) -> AnyElement {
@@ -79,51 +87,77 @@ impl Help {
                 let notice = notice.clone();
                 self.told(key, &notice, cx)
             }
-            Body::Found(answer) => note(IconName::Search, None, looked_again(answer), cx).into_any_element(),
+            Body::Found(answer) => {
+                let text = looked_again(answer);
+                let label = body_said(text.clone(), cx).min_w_0();
+                self.quiet(Open::Item(key), Some(IconName::Search), label, text, false, cx)
+            }
             Body::Sent { .. } => {
                 let (own, added) = talking.parts(item);
-                let first = talking.is_first(item);
-                let (own, added) = (own.to_owned(), added.trim().to_owned());
-                let files = match &item.body {
-                    Body::Sent { attached, .. } => self.sent_files(key, attached, window, cx),
-                    _ => None,
+                let sent = Sent {
+                    first: talking.is_first(item),
+                    own: own.trim().to_owned(),
+                    added: added.trim().to_owned(),
+                    files: match &item.body {
+                        Body::Sent { attached, .. } => self.sent_files(key, attached, window, cx),
+                        _ => None,
+                    },
+                    at_us: talking.at_us(key),
                 };
-                let sent = self.sent(key, first, own, added, &name, cx);
-                div().child(sent).children(files).into_any_element()
+                self.sent(key, &name, sent, cx)
             }
             Body::Words(_) => div().into_any_element(),
         }
     }
 
-    fn sent(&self, key: u64, first: bool, own: String, added: String, name: &str, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
+    /// What the user wrote, and in a quiet line what went with it.
+    fn sent(&self, key: u64, name: &str, sent: Sent, cx: &Context<Self>) -> AnyElement {
+        let Sent { first, own, added, files, at_us } = sent;
         let (label, all) = match (first, own.is_empty()) {
             (true, _) => (first_sent(name), own.clone()),
             (_, true) => (format!("Told {name} how it went"), added),
             _ => (format!("With it, {name} was told how it went"), added),
         };
-        let open = self.is_opened(Open::Item(key));
-        let said =
-            (!first && !own.is_empty()).then(|| body_said(own, cx).font_weight(t.weight_semibold).into_any_element());
+        let bubble = (!first && !(own.is_empty() && files.is_none())).then(|| bubble(own, at_us, files, cx));
         let row = (!all.is_empty()).then(|| {
-            let row = self.quiet(key, Some(IconName::Share), one_line(&label, cx), label, true, cx);
-            div().flex().flex_col().gap(rem_px(6.)).child(row).when(open, |d| {
-                d.child(detail(Part::text(format!("As {name} got it"), &all), cx))
-            })
+            let (open, text) = (Open::Item(key), one_line(&label, cx));
+            let row = self.quiet(open, Some(IconName::Share), text, label, true, cx);
+            self.opened(row, open, || vec![Part::text(format!("As {name} got it"), &all)], cx)
         });
-        div()
+        match bubble {
+            Some(bubble) => div().flex().flex_col().gap(rem_px(6.)).child(bubble).children(row),
+            None => div().children(row),
+        }
+        .into_any_element()
+    }
+
+    /// A quiet line with what it holds below it.
+    pub(super) fn opened(
+        &self,
+        line: AnyElement,
+        open: Open,
+        parts: impl FnOnce() -> Vec<Part>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if !self.is_opened(open) {
+            return line;
+        }
+        let parts = parts().into_iter().enumerate();
+        let parts: Vec<_> = parts.map(|(n, part)| div().id(n).child(detail(part, cx))).collect();
+        let below = div()
             .flex()
             .flex_col()
-            .gap(rem_px(4.))
-            .children(said)
-            .children(row)
-            .into_any_element()
+            .gap(rem_px(8.))
+            .px(rem_px(8.))
+            .pb(rem_px(8.))
+            .children(parts);
+        div().child(line).child(below).into_any_element()
     }
 
     /// One quiet line of the talk, which opens where there is more to it.
     pub(super) fn quiet(
         &self,
-        key: u64,
+        key: Open,
         icon: Option<IconName>,
         label: Div,
         spoken: String,
@@ -131,18 +165,26 @@ impl Help {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let open = self.is_opened(Open::Item(key));
+        let open = self.is_opened(key);
         let line = div()
+            .w_full()
+            .min_h(rem_px(32.))
+            .px(rem_px(10.))
+            .py(rem_px(5.))
             .flex()
             .flex_row()
             .items_center()
-            .gap(rem_px(8.))
+            .gap(rem_px(9.))
             .text_color(t.text_secondary)
             .child(match icon {
-                Some(icon) => Icon::new(icon).small().flex_shrink_0().into_any_element(),
+                Some(icon) => Icon::new(icon)
+                    .small()
+                    .flex_shrink_0()
+                    .text_color(if icon == IconName::X { t.red_text } else { t.text_tertiary })
+                    .into_any_element(),
                 None => spinner(cx),
             })
-            .child(label);
+            .child(label.flex_1());
         if !opens {
             return line.into_any_element();
         }
@@ -152,19 +194,16 @@ impl Help {
             IconName::ChevronRight
         };
         let line = line
-            .child(Icon::new(chevron).xsmall().flex_shrink_0())
-            .id(("help-line", key))
+            .child(Icon::new(chevron).xsmall().flex_shrink_0().text_color(t.text_tertiary))
+            .id(SharedString::from(format!("help-line-{key:?}")))
             .role(Role::Button)
             .aria_label(spoken)
             .aria_expanded(open)
             .rounded(t.sub_radius)
             .cursor_pointer()
-            .hover(|d| d.text_color(t.text))
-            .on_click(cx.listener(move |this, _, _, cx| this.turn(Open::Item(key), cx)));
-        div()
-            .flex()
-            .child(ring(line, t.blue).min_w_0().test_support())
-            .into_any_element()
+            .hover(|d| d.text_color(t.text).bg(t.wash.opacity(0.04)))
+            .on_click(cx.listener(move |this, _, _, cx| this.turn(key, cx)));
+        ring(line, t.blue).test_support().into_any_element()
     }
 
     fn step(&self, key: u64, step: &StepItem, cx: &Context<Self>) -> AnyElement {
@@ -179,35 +218,22 @@ impl Help {
             || !step.files.is_empty()
             || !step.changes.is_empty()
             || !step.output.trim().is_empty();
-        let line = self.quiet(key, icon, one_line(&step.text, cx), step.text.clone(), more, cx);
-        if !more || !self.is_opened(Open::Item(key)) {
+        let open = Open::Item(key);
+        let line = self.quiet(open, icon, one_line(&step.text, cx), step.text.clone(), more, cx);
+        if !more {
             return line;
         }
-        let part = |title: &'static str, text: &str| Part::text(title, text);
-        let command = step.command.as_deref().map(|text| part("The command", text));
-        let input = step
-            .input
-            .as_deref()
-            .filter(|_| command.is_none())
-            .map(|text| part("With", text));
-        let files = (!step.files.is_empty()).then(|| part("Files", &step.files.join("\n")));
-        let changes = step.changes.iter().map(|c| Part::change(c, "What it changed in"));
-        let output = (!step.output.trim().is_empty()).then(|| part("What came of it", &step.output));
-        let all = command
-            .into_iter()
-            .chain(input)
-            .chain(files)
-            .chain(changes)
-            .chain(output);
-        let all: Vec<Div> = all.map(|p| detail(p, cx)).collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(6.))
-            .pb(rem_px(6.))
-            .child(line)
-            .children(all)
-            .into_any_element()
+        let parts = || {
+            let command = step.command.as_deref().map(|text| Part::text("The command", text));
+            let input = step.input.as_deref().filter(|_| command.is_none());
+            let input = input.map(|text| Part::text("With", text));
+            let files = (!step.files.is_empty()).then(|| Part::text("Files", &step.files.join("\n")));
+            let changes = step.changes.iter().map(|c| Part::change(c, "What it changed in"));
+            let output = (!step.output.trim().is_empty()).then(|| Part::text("What came of it", &step.output));
+            let all = command.into_iter().chain(input).chain(files);
+            all.chain(changes).chain(output).collect()
+        };
+        self.opened(line, open, parts, cx)
     }
 
     fn ending_known(&self, cx: &App) -> bool {
@@ -233,6 +259,7 @@ impl Help {
             .items_center()
             .gap(rem_px(8.))
             .child(spinner(cx))
+            .child(mark(name, 16., cx))
             .child(body_said(text, cx).text_color(theme(cx).text_secondary))
             .into_any_element()
     }
@@ -380,8 +407,7 @@ impl Help {
                 format::bytes(used.memory as f64)
             )
         });
-        let command = name.to_lowercase();
-        let card = known_icon(Who::Program(Program::new(&command, "")), &Icons::index(cx), 16.);
+        let card = mark(name, 16., cx);
         let end = action("help-end", IconName::CircleStop, "End the talk")
             .debug_selector(|| "help-end".into())
             .on_click(cx.listener(|this, _, _, cx| this.end(cx)));
@@ -408,7 +434,7 @@ impl Help {
                 .items_center()
                 .gap(rem_px(6.))
                 .child(dot(t.green, 6.))
-                .children(card)
+                .child(card)
                 .child(footnote_said(what, cx).text_color(t.text))
                 .children(
                     used.filter(|_| !elsewhere)

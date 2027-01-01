@@ -32,7 +32,7 @@ use async_channel::Receiver;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    ParentElement, Pixels, Render, SharedString, Styled, Window, div, list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState, Paste, TextareaState};
@@ -53,22 +53,23 @@ use crate::ui::now::{Returned, Watch, cases_changed, follow, follow_cases};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
+use crate::ui::widgets::app_icon::Own;
 use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_top;
-use crate::ui::widgets::layout::{place, stacked, stacked_in};
+use crate::ui::widgets::layout::{place, stacked};
 use crate::ui::widgets::permission::note;
 use crate::ui::widgets::sidebar::{self, Sidebar, sidebar};
-use crate::ui::widgets::text::{announced, body};
+use crate::ui::widgets::text::announced;
 use crate::ui::widgets::toolbar::{field, sidebar_button, toolbar};
 use crate::ui::windows;
 
 use assistant::{Assistant, assistant};
 use history::{Chosen, History};
 pub use kept::{tidy_every_day, write_the_rest};
-use page::{Page, Row, column, spoken_by};
+use page::{MARK, Page, Row, TURN, bubble, column, speaker};
 
-const COLUMN: f32 = 860.;
+const COLUMN: f32 = 800.;
 /// A question can be a whole log, and its answer has to be in sight.
 const SAID: f32 = 168.;
 const POLL: Duration = Duration::from_millis(100);
@@ -104,6 +105,8 @@ enum Fold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Open {
     Item(u64),
+    /// Of what was kept.
+    Kept(usize, usize),
     /// The rest of the first message.
     Also,
     Which,
@@ -691,21 +694,14 @@ impl Help {
         let asked = &assistant.talk.asked[i];
         // with an assistant at work, what sysman said shrinks to one line
         let last = i + 1 == assistant.talk.asked.len() && assistant.talking.is_none() && assistant.offer.is_none();
-        let stacked = stacked_in(self.across, window);
-        let (asked, at_us) = (asked.said.clone(), asked.at_us);
-        let said = body(asked.clone(), cx)
-            .id(("help-said", i))
-            .role(Role::Label)
-            .aria_value(format!("You asked: {asked}"))
-            .w_full()
-            .max_h(rem_px(SAID))
-            .overflow_y_scroll()
-            .font_weight(theme(cx).weight_semibold);
-        let you = spoken_by(Some(("You".into(), at_us)), said, stacked, true, cx).pt(rem_px(20.));
+        let (said, at_us) = (asked.said.to_string(), asked.at_us);
+        let you = column(cx).pt(rem_px(TURN)).child(bubble(said, at_us, None, cx));
         let reply = self.reply(i, last, window, cx);
-        let sysman = spoken_by(Some(("sysman".into(), at_us)), reply, stacked, true, cx)
-            .pt(rem_px(20.))
-            .when(last, |d| d.pb(rem_px(8.)));
+        let sysman = column(cx)
+            .pt(rem_px(TURN))
+            .when(last, |d| d.pb(rem_px(8.)))
+            .child(speaker(Own::Sysman(MARK as u8), "sysman".into(), at_us, cx))
+            .child(reply);
         div().id(("help-entry", i)).child(you).child(sysman).into_any_element()
     }
 }

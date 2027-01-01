@@ -33,6 +33,7 @@ fn line(by: By, text: &str) -> Line {
         by,
         text: text.into(),
         at_us: NOW,
+        step: false,
     }
 }
 

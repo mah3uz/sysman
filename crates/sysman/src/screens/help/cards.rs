@@ -440,17 +440,10 @@ impl Help {
             })
             .child(body(text, cx).flex_shrink_0())
             .child(what.min_w_0().truncate());
-        let line = self.quiet(key, Some(icon), label, spoken, true, cx);
-        let details = self.is_opened(Open::Item(key)).then(|| parts(&card.what));
-        let details = details.into_iter().flatten().map(|part| detail(part, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(6.))
-            .when(self.is_opened(Open::Item(key)), |d| d.pb(rem_px(6.)))
-            .child(div().debug_selector(|| "card-answered".into()).child(line))
-            .children(details.collect::<Vec<_>>())
-            .into_any_element()
+        let open = Open::Item(key);
+        let line = self.quiet(open, Some(icon), label, spoken, true, cx);
+        let line = div().debug_selector(|| "card-answered".into()).child(line);
+        self.opened(line.into_any_element(), open, || parts(&card.what), cx)
     }
 
     pub(super) fn opener(&self, open: Open, label: impl Into<SharedString>, cx: &Context<Self>) -> Div {

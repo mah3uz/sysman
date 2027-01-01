@@ -141,6 +141,7 @@ mod tests {
                 by: By::Assistant,
                 text: answer.into(),
                 at_us: 0,
+                step: false,
             }],
             assistant: Some("Marlo".into()),
             ..Ask::default()

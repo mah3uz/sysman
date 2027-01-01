@@ -930,7 +930,12 @@ fn no_field_that_is_not_to_be_kept_is_in_the_file(cx: &mut TestAppContext) {
     let mut talk = Talk::new(now_us());
     let lines = bodies.into_iter().zip(1..).filter_map(|(body, key)| {
         let (by, text) = written::line(&Item { key, body }, "kept-own", "Marlo", false)?;
-        Some(asks::Line { by, text, at_us: 1 })
+        Some(asks::Line {
+            by,
+            text,
+            at_us: 1,
+            step: false,
+        })
     });
     talk.asks.push(Ask {
         said: "why".into(),

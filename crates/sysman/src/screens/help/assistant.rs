@@ -142,6 +142,14 @@ impl Talking {
         item.key == 0
     }
 
+    /// Whether it is something that the user wrote after the first message.
+    pub fn asks(&self, item: &Item) -> bool {
+        let Body::Sent { attached, .. } = &item.body else {
+            return false;
+        };
+        !self.is_first(item) && (!self.parts(item).0.trim().is_empty() || !attached.is_empty())
+    }
+
     /// The user's part of an own message, and what sysman added to it.
     pub fn parts<'a>(&self, item: &'a Item) -> (&'a str, &'a str) {
         match &item.body {
@@ -190,8 +198,12 @@ impl Talking {
             false => self.own.get(&item.key).map_or("", |_| self.parts(item).0),
         };
         let (by, text) = written::line(item, own, &self.assist.name, self.is_over)?;
-        let at_us = self.at_us(item.key);
-        Some(Line { by, text, at_us })
+        Some(Line {
+            by,
+            text,
+            at_us: self.at_us(item.key),
+            step: matches!(item.body, Body::Step(_)),
+        })
     }
 
     /// False when there is more than one file holds.
@@ -212,7 +224,8 @@ impl Talking {
                 && !self.lines.contains_key(&u64::MAX)
             {
                 let (by, at_us) = (asks::By::Sysman, now_us());
-                self.lines.insert(u64::MAX, Line { by, text, at_us });
+                let step = false;
+                self.lines.insert(u64::MAX, Line { by, text, at_us, step });
             }
         }
         let end = ask.talk.len().min(self.from + self.count);
