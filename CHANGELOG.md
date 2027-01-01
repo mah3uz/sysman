@@ -18,6 +18,10 @@
 - **Settings, Assistants** lists the assistants on this computer. **Connect** shows the one command that connects one, and
   sysman notices by itself when it is done. It installs nothing. `sysmanctl assistants` shows the same in a terminal, and
   `first NAME` chooses the one that Ask uses first.
+- **Antigravity in Ask,** beside Claude, Codex, Gemini, OpenCode and goose. Some of its versions have changed files without
+  asking first, and you are told so before you send.
+- **A model on this computer in Ask:** your questions stay here. It needs OpenCode, and a model in Ollama, LM Studio or
+  llama.cpp, which you choose in Settings, Assistants. A model that can't be used says why.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   It says who wrote each text, and closing a case again keeps how it ended before.
@@ -95,8 +99,7 @@
 - **Processes at a past moment:** choose a time and see what ran then, step back and forward, and sort by what changed. Also from Explorer and from a line of the log.
 - **Crashes and power loss:** sysman tells you once when an app crashed, and when the computer went off without shutting down. It stays silent where the desktop already tells of crashes. Settings, Alerts has a switch for each, and a list of all that you silenced, with Undo.
 - **Without a mouse, and with a screen reader:** rows, cards and charts are read as one sentence, more is reached with Tab, arrows walk a chart and the process tree, Shift+F10 opens the menu of a row, and "Run now" and the startup actions are in Ctrl+K.
-- **Ask, the new name of Help:** when sysman's own answer is not enough, you can continue with an assistant installed on your computer. You see and can change what is sent first, and each command or file change it asks for waits for your yes, also when you allowed it for always in that assistant before. Its own hooks and plugins do not run there.
-- **Take back** a change to files that you allowed in Ask, as long as the talk is open and nobody changed the file since. The old text is kept for 30 days in a private folder, and the card says before your yes when a change can't be taken back.
+- **Ask, the new name of Help:** when sysman's own answer is not enough, you can continue with an assistant installed on your computer. You see and can change what is sent first. It runs in its asking mode with your own settings. It looks around by itself and asks before it changes something or opens a file with keys or passwords; Codex and Gemini can read such files without asking, and you are told before you send. What can't be undone has a red card. After your yes the assistant does it itself, and for administrator rights your desktop asks for the password. sysman is not a sandbox.
 - **Files and screenshots in Ask:** add them to your question with the paper clip, by pasting or by dragging them in; they wait there until an assistant is connected. You see exactly what is sent, and passwords sysman recognises are taken out of text files.
 - **Tab completes `sysman`, `sysmand` and `sysmanctl`** in bash, zsh and fish with what fits there: your services, running
   programs, cases, log files and search words of this computer, not only the options.

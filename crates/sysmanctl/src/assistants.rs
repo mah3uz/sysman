@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
 use serde::Serialize;
+use sysman_data::agent::local;
 use sysman_data::agent::need::{self, Assistant, FIRST, State};
 use sysman_data::prefs::{self, Prefs};
 
@@ -54,7 +55,6 @@ fn id(state: State) -> &'static str {
         State::NotConnected => "not_connected",
         State::NeedsNode => "needs_node",
         State::TooOld(_) => "too_old",
-        State::CannotBeHeld => "cannot_be_held_back",
         State::Absent => "not_installed",
     }
 }
@@ -166,15 +166,22 @@ fn run_with(options: &Options, world: &World) -> Result<Report, String> {
     let words: Vec<&str> = options.words.iter().map(String::as_str).collect();
     match words[..] {
         [] | ["list"] => Ok(list(options, world)),
-        ["first", name] => first(options, name, world),
+        ["first", _, ..] => first(options, &words[1..].join(" "), world),
         _ => Err("assistants takes list or first NAME.".into()),
     }
 }
 
 pub fn run(options: &Options) -> Result<Report, String> {
+    let prefs = prefs::default_path();
+    let chosen: Option<local::Chosen> = Prefs::load(prefs.clone()).get(local::CHOSEN);
+    let look = || {
+        let mut all = need::look();
+        all.push(need::of_local(&local::host(chosen.as_ref())));
+        all
+    };
     let world = World {
-        look: &need::look,
-        prefs: prefs::default_path(),
+        look: &look,
+        prefs,
         root: rustix::process::geteuid().is_root(),
     };
     run_with(options, &world)

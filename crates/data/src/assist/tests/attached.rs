@@ -15,7 +15,7 @@ fn files(texts: &[&str], pictures: usize) -> Attachments {
 }
 
 fn ready(manner: &str) -> Scene {
-    let mut scene = Scene::new(manner, |_| "first".into());
+    let mut scene = Scene::new(manner, "first");
     scene.until(idle);
     scene
 }
@@ -96,10 +96,10 @@ fn a_picture_that_the_agent_refuses_does_not_cost_the_message() {
 
 #[test]
 fn a_picture_with_the_first_question_comes_back_when_the_agent_can_not_see() {
-    let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut assist = started(begin("echo", state.path(), vec![]), "why?");
+    let state = tempfile::tempdir().unwrap();
+    let mut assist = started(begin("echo", state.path()), "why?");
     assist.attach_to_first("why?", files(&[], 1));
-    let mut scene = Scene { state, outside, assist };
+    let mut scene = Scene { state, assist };
     scene.until(|a| a.state == State::Idle && !a.returned.is_empty());
     assert_eq!(scene.said(), "", "nothing was sent");
     let notices = notices(&scene.assist);
@@ -111,10 +111,10 @@ fn a_picture_with_the_first_question_comes_back_when_the_agent_can_not_see() {
 
 #[test]
 fn a_message_with_files_survives_an_assistant_that_breaks_down() {
-    let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut assist = started(begin("crash", state.path(), vec![]), "why?");
+    let state = tempfile::tempdir().unwrap();
+    let mut assist = started(begin("crash", state.path()), "why?");
     assist.attach_to_first("why?", files(&["words"], 0));
-    let mut scene = Scene { state, outside, assist };
+    let mut scene = Scene { state, assist };
     assert!(scene.ending().notice.is_some());
     assert_eq!(scene.assist.take_back().unwrap().attached.iter().len(), 1);
     assert!(scene.assist.take_back().is_none());
@@ -127,7 +127,7 @@ fn files_that_wait_are_bounded_and_go_with_the_talk() {
     let (back, notice) = scene.assist.say_with("look", files(&["words"], 0)).unwrap_err();
     assert!(notice.text.contains("not running") && !back.is_empty());
 
-    let mut scene = Scene::new("hang", |_| "first".into());
+    let mut scene = Scene::new("hang", "first");
     scene.until(|a| a.state == State::Working);
     let large = "x y\n".repeat(25_000);
     let mut sent = 0;
@@ -176,9 +176,9 @@ fn sent(assist: &Assist) -> Vec<&str> {
 
 #[test]
 fn a_stop_before_the_assistant_runs_keeps_the_first_message_with_the_user() {
-    let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let state = tempfile::tempdir().unwrap();
     let (go, waits) = mpsc::channel::<()>();
-    let mut begin = begin("echo", state.path(), vec![]);
+    let mut begin = begin("echo", state.path());
     let open = begin.open;
     begin.open = Box::new(move || {
         waits.recv().ok();
@@ -186,7 +186,7 @@ fn a_stop_before_the_assistant_runs_keeps_the_first_message_with_the_user() {
     });
     let mut assist = started(begin, "why?");
     assist.attach_to_first("why?", files(&["words"], 0));
-    let mut scene = Scene { state, outside, assist };
+    let mut scene = Scene { state, assist };
     scene.assist.stop();
     let draft = scene.assist.take_back().unwrap();
     assert_eq!((draft.text.as_str(), draft.attached.iter().len()), ("why?", 1));
@@ -207,7 +207,7 @@ fn a_stop_before_the_assistant_runs_keeps_the_first_message_with_the_user() {
 
 #[test]
 fn after_a_stop_before_the_start_another_message_can_take_its_place() {
-    let mut scene = Scene::new("echo", |_| "first".into());
+    let mut scene = Scene::new("echo", "first");
     assert!(scene.assist.say_with("too early", files(&["words"], 0)).is_err());
     scene.assist.stop();
     scene.assist.say_with("second", files(&["words"], 0)).unwrap();
@@ -218,7 +218,7 @@ fn after_a_stop_before_the_start_another_message_can_take_its_place() {
 
 #[test]
 fn messages_that_wait_when_the_user_presses_stop_come_back_and_never_leave() {
-    let mut scene = Scene::runs(|_| "true".into());
+    let mut scene = Scene::runs("touch made");
     scene.card();
     scene.assist.say_with("with a file", files(&["words"], 0)).unwrap();
     scene.assist.say("only words");
@@ -256,7 +256,7 @@ fn each_message_is_heard_or_comes_back_however_quick_the_stop_is() {
 
 #[test]
 fn what_sysman_had_to_tell_is_told_later_when_a_stop_was_faster() {
-    let mut scene = Scene::new("hang", |_| "first".into());
+    let mut scene = Scene::new("hang", "first");
     scene.until(|a| a.state == State::Working);
     scene.assist.untold.push(("The command ended well.".into(), vec![]));
     scene.assist.send(None, Attachments::default());

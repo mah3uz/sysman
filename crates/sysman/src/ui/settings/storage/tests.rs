@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use sysman_config::{Connections, Retention};
 
 use super::asks::{about as about_asks, ask as ask_to_remove, question as remove_question};
-use super::before::ask as ask_to_forget;
 use super::cases::{Use, ask as cases_dialog};
 use super::eraser::words;
 use super::question::Question;
@@ -398,51 +397,6 @@ fn closed_cases_can_be_deleted_and_open_ones_stay(cx: &mut TestAppContext) {
     assert!(!offered(cx), "nothing is left to delete here");
 }
 
-// They may hold what the user took out of a file on purpose; the changed files themselves are not touched.
-#[gpui::test]
-fn the_old_texts_of_changed_files_go_only_after_a_yes(cx: &mut TestAppContext) {
-    use crate::data::assist::{KEPT_INSTEAD, kept_texts};
-
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("before-changes");
-    KEPT_INSTEAD.set(folder.clone());
-    for time in ["1", "2"] {
-        std::fs::create_dir_all(folder.join(time)).unwrap();
-        std::fs::write(folder.join(time).join("1-a"), "old text").unwrap();
-    }
-    std::fs::write(folder.join("mine"), "not of sysman").unwrap();
-    let outside = dir.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::fs::write(outside.join("a"), "new").unwrap();
-    std::os::unix::fs::symlink(&outside, folder.join("3")).unwrap();
-    assert_eq!(kept_texts(), (2, 16));
-
-    let offered = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| open_at(Some(Target::Page(Tab::Storage)), cx));
-        settle(cx);
-        let offered = labels(cx).iter().any(|l| l == "Delete…");
-        cx.update(|window, cx| window.close_all_dialogs(cx));
-        settle(cx);
-        offered
-    };
-    let fake = Fake::new(none());
-    let (_, eraser, cx) = app(&fake, None, cx);
-    assert!(offered(cx));
-    let storage = cx.update(|_, cx| cx.new(|cx| Storage::new(eraser, cx)));
-    let open = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| storage.update(cx, |_, cx| ask_to_forget(cx.weak_entity(), window, cx)));
-        settle(cx);
-    };
-    open(cx);
-    click("Cancel", cx);
-    assert_eq!(kept_texts().0, 2);
-    open(cx);
-    click("Delete old texts", cx);
-    assert_eq!(kept_texts(), (0, 0));
-    assert!(folder.join("mine").exists() && outside.join("a").exists());
-    assert!(!offered(cx), "nothing is left to delete here");
-}
-
 #[gpui::test]
 fn conversations_go_only_after_a_yes_and_turning_them_off_keeps_them(cx: &mut TestAppContext) {
     use crate::data::asks::{self, Saved, Talk};
@@ -529,5 +483,5 @@ fn what_is_kept_of_conversations_and_for_how_long_is_told_as_it_is() {
         assert!(about.contains(told), "{about}");
     }
     let explain = remove_question().explain;
-    assert!(explain.contains("cases and the old texts of files"), "{explain}");
+    assert!(explain.contains("Your cases stay"), "{explain}");
 }

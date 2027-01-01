@@ -1,12 +1,19 @@
-use super::later::GIT_RUNS;
-use super::programs::{RAISERS, SCRIPTS, SHELLS, interprets, is_quiet, looks_run, takes_texts};
-use super::rights::{self, name};
-
+pub(super) const RAISERS: &[&str] = &["sudo", "sudo-rs", "doas", "pkexec", "run0"];
+const SHELLS: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "yash", "rbash", "oksh", "elvish", "nu",
+    "xonsh",
+];
+/// The others have a grammar of their own, so what is read from it here is only good for a warning.
+const AS_SH: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "rbash"];
 const DEEPEST: usize = 8;
+/// Programs, or values of variables. More take too long to follow, and no one writes that to look around.
+const MOST: usize = 300;
+const MOST_WORDS: usize = 5000;
 const KEYWORDS: &[&str] = &[
     "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "esac",
 ];
-const LOOPS: &[&str] = &["while", "until", "for", "select"];
+/// Of those below, the ones that change something themselves.
+const NOT_ONLY: &[&str] = &["busybox", "flock", "chrt", "taskset", "unshare"];
 /// They only start another program: with these options that take a value, and this many words before the program.
 const WRAPPERS: &[(&str, &str, usize)] = &[
     ("env", "uCS", 0),
@@ -58,20 +65,6 @@ const LONG_WITH_VALUE: &[&str] = &[
 ];
 /// They read what they are given as commands.
 const READ_AGAIN: &[&str] = &["eval", "trap", "watch"];
-/// With `-c` they are given a text that a shell reads.
-const TOLD_COMMANDS: &[&str] = &["su", "runuser", "script"];
-/// The value of this option of theirs is a command.
-const TAKE_COMMANDS: &[(&str, &str)] = &[
-    ("tar", "-I"),
-    ("tar", "-F"),
-    ("rsync", "-e"),
-    ("man", "-P"),
-    ("man", "-H"),
-];
-/// The value of an option with such a name is a command.
-const NAMES_A_COMMAND: &[&str] = &[
-    "program", "command", "exec", "askpass", "rsh", "action", "pager", "editor",
-];
 /// They work out what is in a variable, and then a command in it runs.
 const COUNTS: &[&str] = &["[[", "let", "declare", "typeset", "local", "unset", "read", "wait"];
 /// With another value, programs or their files come from other places.
@@ -100,6 +93,12 @@ pub(super) struct Word {
     pub open: bool,
     /// It stands for every file that fits.
     pub glob: bool,
+    /// The plain variables in it.
+    pub from: Vec<String>,
+    /// What a command prints or what came from outside is in it.
+    pub made: bool,
+    /// What is open in it stands outside quotes, where a blank splits it. Of a value: there can be blanks in it.
+    pub loose: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -107,27 +106,15 @@ pub(super) struct Part {
     pub words: Vec<Word>,
     /// The text that stands in the command for it to read.
     pub fed: Option<Word>,
-    /// It reads what the one before it prints.
-    piped: bool,
-    /// Another program is given these words as a text and may start them.
-    pub maybe: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Syntax {
-    /// Words and quotes.
-    #[default]
-    Plain,
-    /// Several of those, one after the other or one into the next.
-    Joined,
-    Full,
+    /// It gets more words, which can't be seen here.
+    pub given: bool,
+    /// What it prints goes only to the next one.
+    pub piped: bool,
 }
 
 /// What a shell would do with a text, as far as that can be read from it.
 #[derive(Debug, Default)]
 pub(super) struct Script {
-    /// Each command as it is written.
-    pub parts: Vec<Part>,
     /// Each program that starts, also behind `env`, `xargs`, `sh -c` and the like.
     pub runs: Vec<Part>,
     /// The files that `>` leads to.
@@ -136,28 +123,82 @@ pub(super) struct Script {
     pub reads: Vec<Word>,
     /// What each variable is set to.
     pub sets: Vec<(String, Word)>,
-    pub syntax: Syntax,
     /// It holds something that can't be followed here.
     pub unclear: bool,
-    pub loops: bool,
-    /// Something in it runs in a folder that can't be told.
-    pub moves: bool,
     /// It works out what is in a variable.
     counts: bool,
-    piped: bool,
-    maybe: bool,
 }
 
 pub(super) fn read(text: &str) -> Script {
     let mut script = Script::default();
     script.take(text, 0);
-    let holds_code = |word: &Word| word.text.contains("$(") || word.text.contains('`');
-    let words = script.parts.iter().flat_map(|part| part.words.iter().chain(&part.fed));
-    script.unclear |= script.counts && words.into_iter().any(holds_code);
+    let holds_code = |word: &Word| starts_one(&word.text);
+    let words = script.runs.iter().flat_map(|part| part.words.iter().chain(&part.fed));
+    let mut words = words.chain(script.sets.iter().map(|(_, value)| value));
+    script.unclear |= script.counts && words.any(holds_code);
+    let words: usize = script.runs.iter().map(|run| run.words.len()).sum();
+    script.unclear |= script.runs.len() > MOST || script.sets.len() > MOST || words > MOST_WORDS;
     script
 }
 
+/// Whether a command can stand in such a text, which the shell then runs.
+fn starts_one(text: &str) -> bool {
+    text.contains('`')
+        || ["$(", "$[", "${ ", "${\t", "${\n", "${|"]
+            .iter()
+            .any(|start| text.contains(start))
+}
+
 impl Script {
+    /// Whether it stays one word, whatever is in its variables.
+    pub fn is_single(&self, word: &Word) -> bool {
+        let whole = |(_, value): &(String, Word)| !value.loose && !value.text.contains(char::is_whitespace);
+        let filled = |name: &String| {
+            let mut values = self.sets.iter().filter(|(set, _)| set == name).peekable();
+            values.peek().is_some() && values.all(whole)
+        };
+        let splits = || has_braces(&word.text) || self.sets.iter().any(|(name, _)| name == "IFS");
+        !(word.open && has_braces(&word.text))
+            && (!word.loose || !word.made && !word.from.is_empty() && word.from.iter().all(filled) && !splits())
+    }
+
+    /// Whether one of these letters can come into it with a variable.
+    pub fn brings(&self, word: &Word, letters: &[char]) -> bool {
+        self.brought(word, letters, 0)
+    }
+
+    fn brought(&self, word: &Word, letters: &[char], depth: usize) -> bool {
+        let brings = |value: &Word| value.text.contains(letters) || self.brought(value, letters, depth + 1);
+        let named = |name: &String| self.sets.iter().any(|(set, value)| set == name && brings(value));
+        word.made || depth > DEEPEST || word.from.iter().any(named)
+    }
+
+    /// Whether it can't turn into an option, or into several words of which one is.
+    pub fn is_tame(&self, word: &Word) -> bool {
+        self.tame(word, 0)
+    }
+
+    fn tame(&self, word: &Word, depth: usize) -> bool {
+        let alone = word.text.is_empty() && word.from.len() == 1;
+        let number = |text: &str| text.len() > 1 && text[1..].bytes().all(|b| b.is_ascii_digit());
+        // With another separator, a word can be split anywhere.
+        let other = self
+            .sets
+            .iter()
+            .any(|(name, value)| name == "IFS" && !value.text.trim().is_empty());
+        let options = |text: &str| {
+            let mut parts = text.split_whitespace();
+            other && text.contains('-') || parts.any(|part| part.starts_with('-') && !(alone && number(part)))
+        };
+        !word.made
+            && !(word.open && has_braces(&word.text))
+            && depth < DEEPEST
+            && word.from.iter().all(|name| {
+                let mut values = self.sets.iter().filter(|(set, _)| set == name);
+                values.all(|(_, value)| !options(&value.text) && self.tame(value, depth + 1))
+            })
+    }
+
     fn take(&mut self, text: &str, depth: usize) {
         let mut reader = Reader {
             text: text.trim_matches([' ', '\t', '\n']).chars().collect(),
@@ -165,15 +206,19 @@ impl Script {
             ..Reader::default()
         };
         reader.list(false);
-        self.syntax = self.syntax.max(reader.syntax);
         self.unclear |= reader.unclear;
         self.counts |= reader.counts;
         self.writes.extend(reader.writes);
         self.reads.extend(reader.reads);
-        for part in reader.parts {
-            self.piped = part.piped;
+        self.sets.extend(reader.lists);
+        for (at, part) in reader.parts.iter().enumerate() {
+            let before = self.runs.len();
             self.start(&part.words, part.fed.as_ref(), depth, false);
-            self.parts.push(part);
+            let next = reader.parts.get(at + 1).and_then(|next| next.words.first());
+            let alone = next.is_some_and(|word| !KEYWORDS.contains(&word.text.as_str()));
+            if let Some(run) = self.runs[before..].last_mut() {
+                run.piped = part.piped && alone;
+            }
         }
     }
 
@@ -185,13 +230,8 @@ impl Script {
         }
         loop {
             while let Some(word) = words.first() {
-                self.loops |= LOOPS.contains(&word.text.as_str());
-                if !KEYWORDS.contains(&word.text.as_str()) {
-                    if !self.sets(word) {
-                        break;
-                    }
-                    let value = word.text.split_once('=').map_or("", |(_, value)| value);
-                    self.in_text(value, depth);
+                if !KEYWORDS.contains(&word.text.as_str()) && !self.sets(word) {
+                    break;
                 }
                 words = &words[1..];
             }
@@ -200,18 +240,28 @@ impl Script {
                 return;
             };
             let known = !program.open && !program.glob;
-            let program = match program.text.as_str() {
-                text if known && (text.starts_with('/') || !text.contains('/')) => name(text),
-                _ => "",
-            };
+            let program = if known { name(&program.text) } else { "" };
             if let Some(&(_, valued, before)) = WRAPPERS.iter().find(|w| w.0 == program) {
                 let names_only = |word: &Word| matches!(word.text.as_str(), "-v" | "-V");
                 if program == "command" && args.first().is_some_and(names_only) {
                     return;
                 }
+                let unclear = self.unclear;
+                let own = args.len() - self.options(program, args, valued).len();
+                self.unclear = unclear;
+                if program == "xargs"
+                    && let Some(mark) = mark(&args[..own]).filter(|mark| !["", "{}"].contains(mark))
+                {
+                    let filled = |word: &Word| Word {
+                        text: word.text.replace(mark, "{}"),
+                        ..word.clone()
+                    };
+                    let words: Vec<_> = words.iter().map(filled).collect();
+                    return self.start(&words, fed, depth + 1, given);
+                }
                 let raises = RAISERS.contains(&program);
-                if raises {
-                    self.push(&words[..1], fed);
+                if raises || NOT_ONLY.contains(&program) {
+                    self.push(&words[..1], fed, given);
                 }
                 let rest = self.options(program, args, valued);
                 if raises {
@@ -223,7 +273,11 @@ impl Script {
                 let rest = rest.get(before..).unwrap_or_default();
                 if rest.is_empty() {
                     self.unclear |= given;
+                    self.push(words, fed, given);
                     return;
+                }
+                if program == "env" && rest.iter().all(|word| word.text.contains('=')) {
+                    self.push(words, fed, given);
                 }
                 given |= program == "xargs";
                 self.unclear |= rest[0].text.starts_with('-');
@@ -241,17 +295,31 @@ impl Script {
                 self.take(&code.join(" "), depth + 1);
                 return;
             }
+            // What is filled in there would be read as a part of the command.
+            self.unclear |= given && SHELLS.contains(&program) && args.iter().any(|word| word.text.contains("{}"));
             if SHELLS.contains(&program) && self.shell(args, fed, depth) {
+                self.unclear |= !AS_SH.contains(&program);
                 return;
             }
             match program {
                 "export" | "declare" | "typeset" | "local" | "readonly" => {
-                    args.iter().for_each(|word| _ = self.sets(word));
+                    let refers = |word: &Word| word.text.starts_with('-') && word.text.contains('n');
+                    self.unclear |= program != "export" && args.iter().any(refers);
+                    for word in args {
+                        self.unclear |= !self.sets(word) && word.open;
+                    }
+                }
+                "for" | "select" => self.each(args),
+                "read" => args.iter().for_each(|word| self.fills(word)),
+                "printf" if args.first().is_some_and(|word| word.text.starts_with("-v")) => {
+                    args.iter().take(2).for_each(|word| self.fills(word));
                 }
                 "function" | "coproc" | "parallel" | "alias" | "enable" => self.unclear = true,
-                "hash" => self.unclear |= args.iter().any(|word| word.text.starts_with("-p")),
-                "pushd" | "popd" => self.moves = true,
-                "find" | "fd" | "fdfind" => self.each_found(args, depth),
+                "hash" => {
+                    let named = |text: &str| text.contains('=') || text.starts_with('-') && text.contains('p');
+                    self.unclear |= args.iter().any(|word| word.open || named(&word.text));
+                }
+                "find" | "fd" | "fdfind" => self.each_found(program, args, depth),
                 _ => {}
             }
             let checks = ["test", "[", "printf"].contains(&program) && args.iter().any(|word| word.text == "-v");
@@ -260,19 +328,48 @@ impl Script {
                 && !args.iter().any(|word| {
                     word.text.starts_with('-') && (word.text.ends_with('c') || word.text.contains("command"))
                 });
-            self.push(words, fed);
-            self.told(program, args, fed, depth, given);
+            self.push(words, fed, given);
             return;
         }
     }
 
-    fn push(&mut self, words: &[Word], fed: Option<&Word>) {
+    fn push(&mut self, words: &[Word], fed: Option<&Word>, given: bool) {
         self.runs.push(Part {
             words: words.to_vec(),
             fed: fed.cloned(),
-            piped: self.piped,
-            maybe: self.maybe,
+            given,
+            piped: false,
         });
+    }
+
+    /// As in `for x in a b`. Without the list it takes what the shell was given.
+    fn each(&mut self, args: &[Word]) {
+        let Some((name, rest)) = args.split_first() else {
+            return;
+        };
+        match rest.split_first() {
+            Some((word, values)) if word.text == "in" => {
+                let item = |value: &Word| Word {
+                    loose: value.glob || value.open && !value.loose,
+                    ..value.clone()
+                };
+                let sets = values.iter().map(|value| (name.text.clone(), item(value)));
+                self.sets.extend(sets);
+            }
+            _ => self.fills(name),
+        }
+    }
+
+    /// The variable of this name gets something that can't be seen here.
+    fn fills(&mut self, name: &Word) {
+        self.unclear |= name.open;
+        let value = Word {
+            made: true,
+            open: true,
+            loose: true,
+            ..Word::default()
+        };
+        self.sets.push((name.text.trim_start_matches("-v").to_owned(), value));
     }
 
     /// It only lists what is allowed or opens a file. Without a program it can also be a shell that does what it reads.
@@ -284,103 +381,9 @@ impl Script {
             .collect();
         let long = |names: &[&str]| options.iter().any(|word| names.contains(&word.text.as_str()));
         let login = letters.contains('i') || long(&["--login"]);
-        self.moves |= login;
         let shell = login || letters.contains('s') || long(&["--shell"]) || ["pkexec", "run0"].contains(&program);
         self.unclear |= alone && shell;
         program.starts_with("sudo") && (letters.contains(['e', 'l']) || long(&["--edit", "--list"]))
-    }
-
-    /// Another program that is given a program or a text with a command in it may start that.
-    fn told(&mut self, program: &str, args: &[Word], fed: Option<&Word>, depth: usize, given: bool) {
-        if ["find", "fd", "fdfind"].contains(&program) {
-            return;
-        }
-        let mut words = args.iter().enumerate();
-        while let Some((at, word)) = words.next() {
-            let text = word.text.as_str();
-            let (option, value) = text.split_once('=').unwrap_or((text, ""));
-            if program == "git" && text == "-c" {
-                if let Some((_, setting)) = words.next()
-                    && let Some((key, value)) = setting.text.split_once('=')
-                    && GIT_RUNS.iter().any(|name| key.to_lowercase().contains(name))
-                {
-                    self.unclear |= setting.open || setting.glob;
-                    self.take(value.trim_start_matches('!'), depth + 1);
-                }
-                continue;
-            }
-            let code = if TAKE_COMMANDS.contains(&(program, text))
-                || TOLD_COMMANDS.contains(&program)
-                    && !text.starts_with("--")
-                    && text.starts_with('-')
-                    && text.ends_with('c')
-                || text.starts_with("--")
-                    && !text.starts_with("--no-")
-                    && option.split('-').any(|part| NAMES_A_COMMAND.contains(&part))
-            {
-                if value.is_empty() {
-                    words.next().map(|(_, next)| next.clone())
-                } else {
-                    let value = value.strip_prefix("exec=").unwrap_or(value).to_owned();
-                    Some(Word { text: value, ..*word })
-                }
-            } else {
-                None
-            };
-            if let Some(code) = code {
-                self.unclear |= code.open || code.glob;
-                self.take(&code.text, depth + 1);
-                continue;
-            }
-            if program == "git" && ["-m", "--message"].contains(&text) {
-                words.next();
-                continue;
-            }
-            let plain = !text.contains('/') || text.starts_with('/');
-            let starts = plain && !is_quiet(program) && !interprets(program);
-            if starts && (looks_run(name(text)) || RAISERS.contains(&name(text))) {
-                if at + 1 < args.len() {
-                    self.start(&args[at..], fed, depth + 1, given);
-                } else {
-                    self.unclear |= self.piped || given || fed.is_some();
-                }
-                break;
-            }
-            if takes_texts(program) {
-                self.in_text(text, depth);
-            }
-        }
-    }
-
-    /// As in `awk 'BEGIN { system("sh x.sh") }'`.
-    fn in_text(&mut self, text: &str, depth: usize) {
-        if !text.contains(char::is_whitespace) {
-            return;
-        }
-        let before = std::mem::replace(&mut self.maybe, true);
-        let text = text
-            .replace("['", " ")
-            .replace("[\"", " ")
-            .replace(['=', ',', '!'], " ");
-        for words in rights::parts(&text) {
-            let Some(at) = words.iter().position(|word| looks_run(name(word))) else {
-                continue;
-            };
-            let is_file = |word: &String| {
-                let end = word.rsplit_once('.').is_some_and(|(_, end)| SCRIPTS.contains(&end));
-                end || word.contains(['/', '*', '?', '$'])
-            };
-            if words[at + 1..].iter().any(is_file) {
-                let word = |text: &String| Word {
-                    open: text.replace("$HOME", "").contains('$'),
-                    glob: text.contains(['*', '?', '[']),
-                    text: text.clone(),
-                };
-                let words: Vec<_> = words[at..].iter().map(word).collect();
-                self.start(&words, None, depth + 1, false);
-            }
-        }
-        self.maybe = before;
     }
 
     fn sets(&mut self, word: &Word) -> bool {
@@ -388,6 +391,8 @@ impl Script {
             return false;
         };
         let name = name.strip_suffix('+').unwrap_or(name);
+        // What stands in the brackets is worked out.
+        self.counts |= name.contains('[');
         let name = name.split_once('[').map_or(name, |(list, _)| list);
         let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if name.is_empty() || !name.chars().all(named) || name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -403,7 +408,8 @@ impl Script {
             || name == "PATH" && !value.split(':').all(clear);
         let value = Word {
             text: value.to_owned(),
-            ..*word
+            loose: word.open,
+            ..word.clone()
         };
         self.sets.push((name.to_owned(), value));
         true
@@ -425,7 +431,16 @@ impl Script {
                     words = words.get(1..).unwrap_or_default();
                     continue;
                 }
-                let moves = ["--chdir", "--chroot", "--split-string", "--replace"];
+                let moves = [
+                    "--chdir",
+                    "--chroot",
+                    "--split-string",
+                    "--replace",
+                    "--output",
+                    "--pid",
+                    "--pgid",
+                    "--uid",
+                ];
                 self.unclear |= moves.iter().any(|option| text.starts_with(option))
                     || !text.contains('=') && !LONG_WITHOUT_VALUE.contains(&text);
                 continue;
@@ -443,6 +458,8 @@ impl Script {
                 attached
             };
             self.unclear |= program == "env" && "CS".contains(option)
+                || program == "time" && option == 'o'
+                || program == "ionice" && "pPu".contains(option)
                 || RAISERS.contains(&program) && "DR".contains(option)
                 || option == 'I' && value != "{}";
         }
@@ -485,7 +502,7 @@ impl Script {
         true
     }
 
-    fn each_found(&mut self, args: &[Word], depth: usize) {
+    fn each_found(&mut self, program: &str, args: &[Word], depth: usize) {
         const STARTS: &[&str] = &[
             "-exec",
             "-execdir",
@@ -499,12 +516,120 @@ impl Script {
         let mut words = args.iter();
         while let Some(word) = words.next() {
             if STARTS.contains(&word.text.as_str()) {
-                self.moves |= word.text.ends_with("dir");
-                let started: Vec<_> = words.by_ref().take_while(|word| word.text != ";").cloned().collect();
+                // As with `-exec ls {} + -exec rm {} +`.
+                let batch = program == "find" && word.text.starts_with("-exec");
+                let mut started: Vec<Word> = vec![];
+                for word in words.by_ref() {
+                    if word.text == ";"
+                        || batch && word.text == "+" && started.last().is_some_and(|last| last.text == "{}")
+                    {
+                        break;
+                    }
+                    started.push(word.clone());
+                }
+                // A variable can hold the end of it.
+                self.unclear |= started.iter().any(|word| STARTS.contains(&word.text.as_str()));
+                let before = self.runs.len();
                 self.start(&started, None, depth + 1, true);
+                // Each name that it fills in begins with the folder that it was told.
+                let more = program != "find" || started.iter().any(|word| word.text.contains("xargs"));
+                let named = self.runs[before..].iter_mut().filter(|_| !more);
+                named.for_each(|run| run.given = false);
             }
         }
     }
+}
+
+impl Part {
+    /// Of the program. Empty when only the shell learns it.
+    pub fn program(&self) -> &str {
+        match self.words.first() {
+            Some(word) if !word.open && !word.glob => name(&word.text),
+            _ => "",
+        }
+    }
+}
+
+impl Word {
+    fn fill(&mut self, name: &str) {
+        self.open = true;
+        self.made |= name.starts_with(|c: char| c.is_ascii_digit());
+        self.from.push(name.to_owned());
+    }
+}
+
+/// What they print can be relied on, unless the command makes its own function of that name.
+const SURE: [&str; 7] = ["seq", "date", "uptime", "command", "which", "readlink", "systemctl"];
+
+/// The mark that `xargs` replaces with each line.
+fn mark(args: &[Word]) -> Option<&str> {
+    let at = args.iter().position(|word| word.text.starts_with("-I"))?;
+    let attached = &args[at].text[2..];
+    let next = || args.get(at + 1).map(|word| word.text.as_str());
+    if attached.is_empty() { next() } else { Some(attached) }
+}
+
+/// Of `date`: one word that begins with a number or a name.
+fn is_time(form: &str) -> bool {
+    let parts: Vec<_> = form.split('%').collect();
+    let known = |part: &&str| part.starts_with(|c| "YmdHMSFTRsjNBbaAyIeku".contains(c));
+    parts.len() > 1 && parts[0] == "+" && parts[1..].iter().all(known) && !form.contains(char::is_whitespace)
+}
+
+/// Whether what it prints is always a number, a time or the whole path of a file.
+fn gives_no_option(run: &Part) -> bool {
+    let args = run.words.iter().skip(1);
+    let args: Vec<_> = args.map(|word| word.text.as_str()).collect();
+    let plain = |arg: &&str| !arg.starts_with('-');
+    let closed = !run.words.iter().any(|word| word.open);
+    SURE.contains(&run.program())
+        && !run.words.iter().any(|word| word.made)
+        && match run.program() {
+            "seq" => {
+                let number = |arg: &&str| arg.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+                closed && args.iter().all(number)
+            }
+            "date" => match args[..] {
+                [form] => closed && is_time(form),
+                ["-d", _, form] => !run.words[3].open && is_time(form),
+                _ => false,
+            },
+            "uptime" => args == ["-s"],
+            "command" => matches!(args[..], ["-v", name] if plain(&name)),
+            "which" => matches!(args[..], [name] if plain(&name)),
+            "readlink" => {
+                closed && matches!(args[..], ["-f", file] if plain(&file) && !file.contains(char::is_whitespace))
+            }
+            "systemctl" => {
+                let asked = args.iter().any(|arg| ["ActiveEnterTimestamp", "MainPID"].contains(arg));
+                args.contains(&"show") && args.contains(&"--value") && asked && !args.contains(&"-a")
+            }
+            _ => false,
+        }
+}
+
+/// Without the folder, where only the system puts programs there. Another one can hold anything under a known name.
+fn name(word: &str) -> &str {
+    let system = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"];
+    let inner = system.iter().find_map(|folder| word.strip_prefix(folder));
+    inner.filter(|name| !name.contains('/')).unwrap_or(word)
+}
+
+/// Whether nothing but the value of a variable is filled in there.
+fn only_names(text: &str) -> bool {
+    let named = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    text.split('$').skip(1).all(|after| match after.strip_prefix('{') {
+        Some(inner) => inner.split_once('}').is_some_and(|(name, _)| named(name)),
+        None => !after.starts_with(['(', '[']),
+    })
+}
+
+/// As in `{a,b}`, which becomes two words.
+fn has_braces(text: &str) -> bool {
+    text.split('{').skip(1).any(|part| {
+        let inner = part.split('}').next().unwrap_or(part);
+        inner.contains(',') || inner.contains("..")
+    })
 }
 
 #[derive(Default)]
@@ -516,7 +641,8 @@ struct Reader {
     writes: Vec<Word>,
     reads: Vec<Word>,
     counts: bool,
-    syntax: Syntax,
+    /// As in `x=(a b)`, each value on its own.
+    lists: Vec<(String, Word)>,
     unclear: bool,
     /// From this end of a line to the end of the text that a command there reads.
     skip: Option<(usize, usize)>,
@@ -533,10 +659,6 @@ impl Reader {
         there
     }
 
-    fn uses(&mut self, syntax: Syntax) {
-        self.syntax = self.syntax.max(syntax);
-    }
-
     fn give_up(&mut self) {
         self.unclear = true;
         self.at = self.text.len();
@@ -545,8 +667,14 @@ impl Reader {
     /// Up to the end, or up to the bracket that closes it.
     fn list(&mut self, inner: bool) {
         let mut part = Part::default();
-        let end = |reader: &mut Self, part: &mut Part| {
+        let mut piped: Option<usize> = None;
+        let mut end = |reader: &mut Self, part: &mut Part, pipe: bool| {
             if !part.words.is_empty() || part.fed.is_some() {
+                // With another command between the two, that one can read it.
+                if let Some(before) = piped.filter(|at| at + 1 == reader.parts.len()) {
+                    reader.parts[before].piped = true;
+                }
+                piped = pipe.then_some(reader.parts.len());
                 reader.parts.push(std::mem::take(part));
             }
         };
@@ -554,85 +682,112 @@ impl Reader {
             match c {
                 ' ' | '\t' => self.at += 1,
                 '\n' => {
-                    end(self, &mut part);
-                    self.uses(Syntax::Joined);
+                    end(self, &mut part, false);
                     match self.skip.take() {
                         Some((from, to)) if from == self.at => self.at = to,
                         Some(_) => self.give_up(),
                         None => self.at += 1,
                     }
                 }
+                '\\' if self.text.get(self.at + 1) == Some(&'\n') => self.at += 2,
+                // After a bracket it can also be a part of a pattern or of a word.
+                '#' if self.at > 0 && "()<>".contains(self.text[self.at - 1]) => self.give_up(),
                 '#' => {
-                    self.uses(Syntax::Full);
                     while self.peek().is_some_and(|c| c != '\n') {
                         self.at += 1;
                     }
                 }
                 ';' => {
-                    end(self, &mut part);
-                    self.uses(Syntax::Joined);
+                    end(self, &mut part, false);
                     self.at += 1;
                 }
                 '|' => {
-                    end(self, &mut part);
-                    self.uses(Syntax::Joined);
+                    let pipe = self.text.get(self.at + 1) != Some(&'|');
+                    end(self, &mut part, pipe);
                     self.at += 1;
                     if !self.eat('|') {
-                        part.piped = true;
-                        if self.eat('&') {
-                            self.uses(Syntax::Full);
-                        }
+                        self.eat('&');
                     }
                 }
                 '&' => {
                     self.at += 1;
                     if self.peek() == Some('>') {
-                        self.uses(Syntax::Full);
-                        self.redirect(&mut part, "");
+                        self.redirect(&mut part);
                         continue;
                     }
-                    end(self, &mut part);
-                    let joined = self.eat('&');
-                    self.uses(if joined { Syntax::Joined } else { Syntax::Full });
+                    end(self, &mut part, false);
+                    self.eat('&');
                 }
                 '(' => {
-                    end(self, &mut part);
-                    self.uses(Syntax::Full);
+                    let named = part.words.last().map_or("", |word| word.text.as_str());
+                    self.unclear |= SURE.contains(&named);
+                    end(self, &mut part, false);
                     self.at += 1;
                     if self.eat('(') {
                         self.sum();
+                    } else {
+                        self.within();
                     }
                 }
                 ')' => {
-                    self.uses(Syntax::Full);
                     self.at += 1;
+                    // Here the bracket of `case x in a)` could be the one that ends it.
+                    self.unclear |= inner && part.words.iter().any(|word| word.text == "case");
                     if inner {
-                        end(self, &mut part);
+                        end(self, &mut part, false);
                         return;
                     }
-                    end(self, &mut part);
+                    end(self, &mut part, false);
                 }
-                '<' | '>' => self.redirect(&mut part, ""),
+                '<' | '>' => self.redirect(&mut part),
                 _ => {
                     let word = self.word();
+                    // In zsh `=(command)` is the name of a file with what it prints.
+                    if (word.text == "=" || word.text.ends_with("==")) && self.eat('(') {
+                        part.words.push(Word {
+                            open: true,
+                            made: true,
+                            ..word
+                        });
+                        self.within();
+                        continue;
+                    }
+                    if word.text.ends_with('=') && !word.open && self.peek() == Some('(') {
+                        self.values(&word.text);
+                        continue;
+                    }
                     let number = !word.text.is_empty() && word.text.chars().all(|c| c.is_ascii_digit());
                     if number && matches!(self.peek(), Some('<' | '>')) {
-                        self.redirect(&mut part, &word.text);
+                        self.redirect(&mut part);
                     } else {
                         part.words.push(word);
                     }
                 }
             }
         }
-        end(self, &mut part);
+        end(self, &mut part, false);
         self.unclear |= inner || self.skip.is_some();
+    }
+
+    fn values(&mut self, set: &str) {
+        let name = set.trim_end_matches(['=', '+']).to_owned();
+        self.at += 1;
+        loop {
+            match self.peek() {
+                Some(' ' | '\t' | '\n') => self.at += 1,
+                Some(')') => break self.at += 1,
+                None | Some(';' | '|' | '&' | '(' | '<' | '>' | '#') => break self.give_up(),
+                Some(_) => {
+                    let word = self.word();
+                    self.lists.push((name.clone(), word));
+                }
+            }
+        }
+        self.unclear |= LEADS.contains(&name.as_str());
     }
 
     fn word(&mut self) -> Word {
         let mut word = Word::default();
-        if self.peek() == Some('~') {
-            self.uses(Syntax::Full);
-        }
         let start = self.at;
         while let Some(c) = self.peek() {
             match c {
@@ -688,9 +843,6 @@ impl Reader {
         if ["[", "[["].contains(&word.text.as_str()) {
             word.glob = false;
         }
-        if word.glob || word.open {
-            self.uses(Syntax::Full);
-        }
         word
     }
 
@@ -731,6 +883,7 @@ impl Reader {
     fn dollar(&mut self, word: &mut Word, quoted: bool) {
         self.at += 1;
         let from = self.at;
+        word.loose |= !quoted;
         let known = |name: &str| ["HOME", "PATH"].contains(&name);
         match self.peek() {
             Some('(') => {
@@ -739,7 +892,9 @@ impl Reader {
                 if self.eat('(') {
                     self.sum();
                 } else {
+                    let before = self.parts.len();
                     self.within();
+                    word.made |= !matches!(&self.parts[before..], [run] if gives_no_option(run));
                 }
             }
             Some('{') => {
@@ -753,22 +908,40 @@ impl Reader {
                 }
                 let inner: String = self.text[from + 1..self.at].iter().collect();
                 self.counts |= inner.contains(['[', ':']);
-                self.unclear |= deep != 0 || inner.contains("$(") || inner.contains('`');
+                let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                let after = inner.trim_start_matches(named).trim_start_matches(':');
+                // It sets the variable, reads what is in it as a command, or takes the name of another one from it.
+                let more = after.starts_with('=') || inner.starts_with(['(', '!']) || inner.contains("@P");
+                let files = ["<(", ">(", "=("].iter().any(|start| inner.contains(start));
+                self.unclear |= deep != 0 || more || files || starts_one(&format!("${{{inner}"));
                 match inner.strip_suffix('}') {
                     Some(name) if known(name) => word.text.push_str(&format!("${name}")),
-                    _ => word.open = true,
+                    Some(name) if !name.is_empty() && name.chars().all(named) => word.fill(name),
+                    _ => {
+                        let name = inner.split(|c| !named(c)).next().unwrap_or_default();
+                        // With `:+` only what stands after it is taken.
+                        if !name.is_empty() && !after.starts_with('+') {
+                            word.fill(name);
+                        }
+                        (word.open, word.made) = (true, true);
+                        word.loose |= inner.contains(['@', '[']);
+                    }
                 }
             }
             Some('\'') if !quoted => {
-                word.open = true;
                 self.at += 1;
-                while let Some(c) = self.peek() {
-                    self.at += if c == '\\' { 2 } else { 1 };
-                    if c == '\'' {
-                        break;
-                    }
+                let from = self.at;
+                while self.peek().is_some_and(|c| c != '\'') {
+                    self.at += if self.peek() == Some('\\') { 2 } else { 1 };
                 }
                 self.at = self.at.min(self.text.len());
+                let inner: String = self.text[from..self.at].iter().collect();
+                self.at = self.text.len().min(self.at + 1);
+                if inner.contains('\\') {
+                    (word.open, word.made) = (true, true);
+                } else {
+                    word.text.push_str(&inner);
+                }
             }
             Some('"') if !quoted => {}
             Some(c) if c.is_ascii_alphanumeric() || c == '_' => {
@@ -779,24 +952,24 @@ impl Reader {
                 if known(&name) {
                     word.text.push_str(&format!("${name}"));
                 } else {
-                    word.open = true;
+                    word.fill(&name);
                 }
             }
-            Some('@' | '*' | '#' | '?' | '$' | '!' | '-') => {
+            Some(c @ ('@' | '*' | '#' | '?' | '$' | '!' | '-')) => {
                 word.open = true;
+                word.made |= ['@', '*'].contains(&c);
+                word.loose |= c == '@';
                 self.at += 1;
             }
             _ => {
+                self.counts |= self.peek() == Some('[');
                 word.text.push('$');
-                return;
             }
         }
-        self.uses(Syntax::Full);
     }
 
     fn backticks(&mut self, word: &mut Word) {
-        word.open = true;
-        self.uses(Syntax::Full);
+        (word.open, word.made, word.loose) = (true, true, true);
         self.at += 1;
         let mut inner = vec![];
         loop {
@@ -843,34 +1016,41 @@ impl Reader {
 
     /// Arithmetic, which starts nothing unless there is a command in it.
     fn sum(&mut self) {
-        let from = self.at;
         let mut deep = 2;
+        let mut inner = String::new();
         while let Some(c) = self.peek() {
+            if c == '$' && self.text.get(self.at + 1) == Some(&'(') {
+                let mut word = Word::default();
+                self.dollar(&mut word, true);
+                self.unclear |= word.made;
+                continue;
+            }
             self.at += 1;
+            inner.push(c);
             deep += i32::from(c == '(') - i32::from(c == ')');
             if deep == 0 {
                 break;
             }
+            // With anything between the last two brackets it is two shells and no sum.
+            self.unclear |= deep == 1 && c == ')' && self.peek() != Some(')');
         }
-        let inner: String = self.text[from..self.at].iter().collect();
         self.counts |= inner.contains(|c: char| c.is_alphabetic() || c == '$');
-        self.unclear |= deep != 0 || !inner.ends_with("))") || inner.contains("$(") || inner.contains('`');
+        self.unclear |= deep != 0 || !inner.ends_with("))") || starts_one(&inner);
     }
 
-    fn redirect(&mut self, part: &mut Part, from: &str) {
+    fn redirect(&mut self, part: &mut Part) {
         let reads = self.eat('<');
         self.at += usize::from(!reads);
         if self.eat('(') {
-            self.uses(Syntax::Full);
             part.words.push(Word {
                 open: true,
+                made: true,
                 ..Word::default()
             });
             return self.within();
         }
         let mut same = false;
         if reads && self.eat('<') {
-            self.uses(Syntax::Full);
             if !self.eat('<') {
                 return self.text_below(part);
             }
@@ -878,6 +1058,8 @@ impl Reader {
             part.fed = Some(self.word());
             return;
         }
+        // `<>` makes the file and can write to it.
+        let reads = reads && self.peek() != Some('>');
         if self.eat('&') {
             same = true;
         } else if !self.eat('>') {
@@ -886,12 +1068,9 @@ impl Reader {
         self.blanks();
         let to = self.word();
         let known = !to.open && !to.glob;
-        let harmless = known && if same { to.text == "1" } else { to.text == "/dev/null" };
-        self.uses(if harmless && !reads && from == "2" {
-            Syntax::Joined
-        } else {
-            Syntax::Full
-        });
+        let harmless = known
+            && (["/dev/null", "/dev/stdout", "/dev/stderr"].contains(&to.text.as_str())
+                || same && ["1", "2", "-"].contains(&to.text.as_str()));
         if reads {
             if !same {
                 self.reads.push(to);
@@ -934,12 +1113,20 @@ impl Reader {
             fed.push('\n');
             at = end + 1;
         }
+        let names = |after: &str| {
+            let after = after.trim_start_matches('{');
+            let mut parts = after.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            parts.next().unwrap_or_default().to_owned()
+        };
+        let from = fed.split('$').skip(1).filter(|_| !literal).map(names).collect();
         let open = !literal && fed.contains(['$', '`']);
-        self.unclear |= !literal && (fed.contains("$(") || fed.contains('`'));
+        // A line can go on in the next one, and then the end is not where it was found.
+        self.unclear |= !literal && (fed.contains("\\\n") || fed.contains('`') || !only_names(&fed));
         part.fed = Some(Word {
             text: fed,
             open,
-            glob: false,
+            from,
+            ..Word::default()
         });
     }
 }

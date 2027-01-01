@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use super::super::tray::{Source, named};
 use super::with_assistant::{COMMAND, LONGEST, Scene, draw, tap};
 use super::*;
-use crate::data::assist::{Body, Portal, State};
+use crate::data::assist::{Body, Portal};
 
 const LOG: &str = "the cable is loose\npassword=hunter2 was wrong\nit gave up\n";
 
@@ -45,22 +45,6 @@ impl Scene<'_> {
         self.assistant.read_with(self.cx, |a, _| {
             let all = a.tray.refused.iter().map(|n| format!("{}. {}", n.title, n.text));
             all.collect::<Vec<_>>().join(" ")
-        })
-    }
-
-    fn idle(&mut self) {
-        self.until(|a| matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle));
-    }
-
-    /// Every message as it came to the fake assistant, which says it back. Passwords in it are masked once more.
-    fn heard(&mut self) -> Vec<String> {
-        self.assistant.read_with(self.cx, |a, _| {
-            let items = a.talking.iter().flat_map(|t| t.assist.items());
-            let words = items.filter_map(|item| match &item.body {
-                Body::Words(words) => Some(words.text.clone()),
-                _ => None,
-            });
-            words.collect()
         })
     }
 

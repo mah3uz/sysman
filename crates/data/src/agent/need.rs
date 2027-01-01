@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::find::{self, Agent, Missing, VERSION_TAKES};
-use super::limit::{self, Held};
+use super::local::{HOST, Lack, Local};
 
 /// The key in the app's settings for the one that Ask uses first; the value is an [`Assistant::name`].
 pub const FIRST: &str = "ask.assistant";
@@ -27,7 +27,6 @@ pub enum State {
     /// It is connected, but the Node.js that runs the connector is missing or too old.
     NeedsNode,
     TooOld(&'static str),
-    CannotBeHeld,
     Absent,
 }
 
@@ -56,7 +55,7 @@ impl Assistant {
 
     /// Whether the user can do something about it.
     pub fn can_be_connected(&self) -> bool {
-        self.is_here() && !matches!(self.state, State::Connected | State::CannotBeHeld)
+        self.is_here() && self.state != State::Connected
     }
 }
 
@@ -96,6 +95,14 @@ const KNOWN: &[Known] = &[
         offered: false,
     },
     Known {
+        name: "Antigravity",
+        maker: "Google",
+        page: "https://antigravity.google/docs/getting-started/?tab=cli",
+        sign_in: "agy",
+        package: None,
+        offered: true,
+    },
+    Known {
         name: "OpenCode",
         maker: "Anomaly",
         page: "https://opencode.ai/docs/",
@@ -117,10 +124,6 @@ pub(crate) fn too_old(name: &str, oldest: &str) -> String {
     format!("sysman works with {name} {oldest} and newer. Update {name}, then come back.")
 }
 
-pub(crate) fn cannot_be_held(name: &str) -> String {
-    format!("{name} only asks first where Linux can hold it back, and this version can't. A newer one can.")
-}
-
 /// The command that signs in to it, to be run in a terminal.
 pub fn sign_in(name: &str) -> Option<&'static str> {
     KNOWN.iter().find(|known| known.name == name).map(|known| known.sign_in)
@@ -128,7 +131,34 @@ pub fn sign_in(name: &str) -> Option<&'static str> {
 
 /// The assistants on this computer and those that could be. Blocks: some are run to learn their version.
 pub fn look() -> Vec<Assistant> {
-    look_in(&find::usual(), &limit::held())
+    look_in(&find::usual())
+}
+
+/// The model on this computer, in the same words as the others.
+pub fn of_local(local: &Local) -> Assistant {
+    let page = KNOWN.iter().find(|known| known.name == HOST).map(|known| known.page);
+    let (state, words, page) = match &local.agent.hosting {
+        Ok(_) => (State::Connected, None, None),
+        Err(Missing::Newer(oldest)) => (State::TooOld(oldest), Some(too_old(HOST, oldest)), page),
+        Err(Missing::Model(Lack::Host)) => (State::Absent, Some(Lack::Host.text()), page),
+        Err(Missing::Model(lack)) => (
+            State::NotConnected,
+            Some(format!("{}. {}", lack.title(), lack.text())),
+            None,
+        ),
+        Err(_) => (State::NotConnected, None, page),
+    };
+    Assistant {
+        name: local.agent.name,
+        maker: "this computer",
+        state,
+        program: Some(local.agent.program.clone()).filter(|program| !program.as_os_str().is_empty()),
+        step: words.map(|words| Step {
+            words,
+            command: None,
+            page,
+        }),
+    }
 }
 
 /// Whether what connects it is there. Runs nothing.
@@ -136,12 +166,11 @@ pub fn connector_is_there(name: &str) -> bool {
     find::connector(name, &find::usual()).is_some()
 }
 
-fn look_in(folders: &[PathBuf], held: &Held) -> Vec<Assistant> {
-    let agents = find::look(folders, held, Some(VERSION_TAKES));
+fn look_in(folders: &[PathBuf]) -> Vec<Assistant> {
+    let agents = find::look(folders, Some(VERSION_TAKES));
     let found = KNOWN.iter().filter_map(|known| {
         let agent = agents.iter().find(|agent| agent.name == known.name);
         let state = match state(agent)? {
-            _ if !find::can_be_held(known.name, held) => State::CannotBeHeld,
             State::Absent if !known.offered => return None,
             state => state,
         };
@@ -161,8 +190,7 @@ fn state(agent: Option<&Agent>) -> Option<State> {
         Some(Err(Missing::Adapter(_))) => State::NotConnected,
         Some(Err(Missing::Node)) => State::NeedsNode,
         Some(Err(Missing::Newer(oldest))) => State::TooOld(oldest),
-        Some(Err(Missing::Hold)) => State::CannotBeHeld,
-        Some(Err(Missing::Unasked)) => return None,
+        Some(Err(Missing::Unasked | Missing::Model(_))) => return None,
     })
 }
 
@@ -179,7 +207,6 @@ impl Known {
                 State::NotConnected => step(format!("{NEEDS_NODE} {RUN}"), self.command(own), None),
                 State::NeedsNode => step(NEEDS_NODE.into(), None, None),
                 State::TooOld(oldest) => step(too_old(self.name, oldest), None, Some(self.page)),
-                State::CannotBeHeld => step(cannot_be_held(self.name), None, None),
                 State::Absent => step("How to install".into(), None, Some(self.page)),
             },
             state,
@@ -241,7 +268,7 @@ mod tests {
         fn look(&self) -> Vec<Assistant> {
             let mut folders = find::folders(&"".into(), self.0.path());
             folders.retain(|folder| folder.starts_with(self.0.path()));
-            look_in(&folders, &Held::under(9))
+            look_in(&folders)
         }
 
         fn of(&self, name: &str) -> Assistant {
@@ -321,6 +348,7 @@ mod tests {
             ("opencode", "2.7.0"),
             ("goose", "1.64.0"),
             ("gemini", "0.74.1"),
+            ("agy", "1.6.7"),
             ("node", "v22.0.0"),
             ("npm", "11.0.0"),
         ]);
@@ -352,7 +380,7 @@ mod tests {
 
     #[test]
     fn each_that_can_not_be_used_says_why_and_one_that_is_not_here_has_the_page_of_its_maker() {
-        let home = Home::new(&[("opencode", "1.19.6"), ("codex", "0.180.0")]);
+        let home = Home::new(&[("opencode", "1.19.6")]);
         let old = home.of("OpenCode");
         assert_eq!(old.state, State::TooOld("2.5"));
         assert!(old.step.unwrap().words.contains("OpenCode 2.5 and newer"));
@@ -362,16 +390,5 @@ mod tests {
             !home.look().iter().any(|a| a.name == "Gemini"),
             "its maker moved most people to another one"
         );
-        let folder = home.0.path().join(".local/bin");
-        let codex = look_in(&[folder], &Held::under(0))
-            .into_iter()
-            .find(|a| a.name == "Codex")
-            .unwrap();
-        assert_eq!(
-            codex.state,
-            State::CannotBeHeld,
-            "a command for it would be for nothing"
-        );
-        assert!(!codex.can_be_connected());
     }
 }

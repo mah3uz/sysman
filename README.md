@@ -26,7 +26,8 @@ No root is needed for any of them.
   what to try. Conversations are kept for 30 days, and a problem can be kept as a
   case with what helped.
 - **Go on with your own AI assistant,** if you like. You see what is sent before it
-  is sent, and each command and change it wants waits for your yes.
+  is sent. It can look around by itself, and asks
+  before it changes something or opens a file with keys or passwords.
 - **Look back:** every chart, the processes and the log at any time that was
   recorded, with one time range for all screens.
 - **Processes and services:** what each is for, why it runs, what starts it, and why
@@ -217,7 +218,7 @@ already have, after showing each file and asking. `sysmanctl agent remove` takes
 it away again; pages you changed yourself are left alone.
 
 Ask can continue with an assistant that is on your computer: Claude, Codex,
-Gemini, OpenCode or goose. Settings, Assistants lists them, and **Connect** shows
+Gemini or Antigravity, OpenCode, goose or a local model. Settings, Assistants lists them, and **Connect** shows
 the one command that connects one; sysman installs nothing itself.
 `sysmanctl assistants` shows the same in a terminal, and
 `sysmanctl assistants first NAME` chooses the one that is used first.
@@ -234,7 +235,6 @@ the one command that connects one; sysman installs nothing itself.
 | Conversations in Ask | `~/.local/share/sysman/asks/` (30 days after the last question) |
 | Cases | `~/.local/share/sysman/cases/` |
 | Runs of Run and Measure | `~/.local/share/sysman/measured.jsonl` |
-| Old texts of files that Ask changed | `~/.local/share/sysman/before-changes/` (30 days) |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
 | Service | `~/.config/systemd/user/sysmand.service` |
 
@@ -480,14 +480,14 @@ checks; release builds ignore them:
 | --- | --- |
 | `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
 | `SYSMAN_DEV_SETTINGS=<page>` | open Settings on that page, such as `Storage` or `Assistants` |
-| `SYSMAN_DEV_ASSISTANTS=<scene>` | show made-up assistants in Settings and Ask: `none`, `connect`, `waiting`, `node`, `done`, `ready`, `all` or `old` |
+| `SYSMAN_DEV_ASSISTANTS=<scene>` | show made-up assistants in Settings and Ask: `none`, `connect`, `waiting`, `node`, `done`, `ready`, `all`, `old`, `local`, `local-none` or `local-gone` |
 | `SYSMAN_DEV_ASK=<words>` | ask this in the Ask tab at the start |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
 | `SYSMAN_DEV_CALM=<prefix>` | the only units a debug build may pause or slow, by the start of their name; unset, none |
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
-| `SYSMAN_DEV_HELP=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `warnings`, `answered` or `crash` (all in `data/assist/made_up.rs`), or `cases`. No assistant is started |
+| `SYSMAN_DEV_HELP=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `critical`, `answered` or `crash` (all in `data/assist/made_up.rs`), or `cases`. No assistant is started |
 | `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
 | `SYSMAN_DEV_NOW_OPEN=1` | start with the Dashboard's full list of those open |
 | `SYSMAN_DEV_SEES=<scene>` | show made-up states in Settings, Access: `all`, `missing`, `off` (no collector) or `nolog` |

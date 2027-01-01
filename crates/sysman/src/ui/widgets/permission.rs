@@ -48,22 +48,25 @@ pub fn words(who: impl Into<SharedString>, text: impl Into<SharedString>, cx: &A
 
 /// A box that holds exactly what is meant; `copy` is the text for its button.
 pub fn exact(title: impl Into<SharedString>, copy: Option<String>, cx: &App) -> Div {
-    facts_card(cx).child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(8.))
-            .min_h(rem_px(20.))
-            .child(caption_said(title, cx).flex_1().min_w_0())
-            .children(copy.map(|text| {
-                named(Button::new("copy-exact"), "Copy")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Copy))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())))
-            })),
-    )
+    facts_card(cx).child(exact_head(title, copy, cx))
+}
+
+/// The title of [`exact`], where what is meant is too long for one box.
+pub fn exact_head(title: impl Into<SharedString>, copy: Option<String>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(8.))
+        .min_h(rem_px(20.))
+        .child(caption_said(title, cx).flex_1().min_w_0())
+        .children(copy.map(|text| {
+            named(Button::new("copy-exact"), "Copy")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Copy))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())))
+        }))
 }
 
 pub fn note(icon: IconName, tint: Option<Hsla>, text: impl Into<SharedString>, cx: &App) -> Div {
@@ -89,6 +92,11 @@ pub fn note(icon: IconName, tint: Option<Hsla>, text: impl Into<SharedString>, c
 }
 
 pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
+    stressed(theme(cx).orange, text, cx)
+}
+
+/// A sentence that is not to be missed.
+pub fn stressed(tint: Hsla, text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex()
@@ -98,15 +106,15 @@ pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
         .px(rem_px(10.))
         .py(rem_px(8.))
         .rounded(t.card_radius)
-        .bg(t.orange.opacity(0.14))
+        .bg(tint.opacity(0.14))
         .border_1()
-        .border_color(t.orange.opacity(0.35))
+        .border_color(tint.opacity(0.35))
         .child(
             Icon::new(IconName::TriangleAlert)
                 .small()
                 .flex_shrink_0()
                 .mt(px(2.))
-                .text_color(t.ink(t.orange)),
+                .text_color(t.ink(tint)),
         )
         .child(
             div()

@@ -12,6 +12,11 @@ use ureq::Agent;
 
 use crate::text::invisible;
 
+mod host;
+
+pub(crate) use host::HOST;
+pub use host::{CHOSEN, Chosen, Lack, Local, NAME, find as host};
+
 const BUDGET: Duration = Duration::from_secs(2);
 const ANSWER_MAX: u64 = 4 << 20;
 const DETAILS_MAX: usize = 200;

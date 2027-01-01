@@ -9,7 +9,6 @@ const kept = [
   ['Conversations in Ask', 'asks/', '30 days after the last question'],
   ['Cases', 'cases/', 'Until you delete them'],
   ['Marks', 'marks.json', 'The last 50'],
-  ['Old texts of files that Ask changed', 'before-changes/', '30 days'],
   ['Runs of Run and Measure', 'measured.jsonl', 'The last 300'],
 ]
 </script>
@@ -60,7 +59,7 @@ const kept = [
         Settings, <b>Storage</b> shows how much space it takes. <b>Delete recorded history</b> removes all of it, what is older
         than some days, or a time you choose.
       </li>
-      <li>The same page deletes conversations, closed cases and the old texts of files.</li>
+      <li>The same page deletes conversations and closed cases.</li>
       <li>To delete a mark, open <b>Ask</b> and look under <b>It just happened</b>.</li>
       <li>To record less from now on, turn off <b>Record connections</b> or <b>Record every program that starts</b> in Settings, <b>Collector</b>.</li>
     </ul>

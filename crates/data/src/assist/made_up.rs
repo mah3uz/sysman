@@ -1,5 +1,5 @@
 use std::io::Cursor;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use image::{ImageFormat, Rgb, RgbImage};
 
@@ -14,7 +14,6 @@ const COPIES: &str = "cp -r ~/.local/state/wireplumber ~/Documents/sound-setting
                       '2026-12-31 19:30' -printf '%TH:%TM  %s bytes  %p\\n' | sort | head -n 40";
 const FOUND: &str = "The update replaced WirePlumber, but PipeWire still runs in its older version, and the two don't \
                      fit. A new start brings both up to date.";
-const OTHERS: &str = "This asks another program to do it. sysman can't stop it afterwards.";
 const SPEAKERS: &str = "monitor.alsa.rules = [ {\n  matches = [ { node.name = \"NAME\" } ]\n  actions = { update-props = \
                         { priority.session = 1200 } }\n} ]\n";
 
@@ -22,13 +21,13 @@ pub const SCENES: &[&str] = &[
     "before",
     "starting",
     "talk",
-    "warnings",
     "command",
+    "always",
+    "rights",
+    "secret",
+    "critical",
     "file",
-    "changed",
-    "not-taken-back",
-    "you",
-    "nobody",
+    "told",
     "long",
     "large",
     "several",
@@ -158,26 +157,9 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
             let took = Trouble::Silent(Duration::from_secs(180));
             state = ending(Some(words::notice(&took, MARLO)));
         }
-        "ended" => {
-            let written = |name: &str, how, runs| Written {
-                path: format!("/home/ada/.marlo/{name}").into(),
-                how,
-                runs,
-            };
-            state = State::Ended(Ending {
-                notice: None,
-                gone: true,
-                own: OwnFiles {
-                    written: vec![
-                        written("bin/notify", How::New, true),
-                        written("history.jsonl", How::Changed, false),
-                    ],
-                    more: false,
-                },
-            });
-        }
+        "ended" => state = ending(None),
         "crash" | "left" => {
-            let mut closed = command("pw-play /usr/share/sounds/freedesktop/stereo/bell.oga", None, &[]);
+            let mut closed = command("pw-play /usr/share/sounds/freedesktop/stereo/bell.oga", None);
             closed.state = CardState::Closed;
             items.push(Body::Card(closed));
             let said = "marlo: the answer was longer than 65536 parts, giving up";
@@ -207,8 +189,8 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
             for n in 0..125 {
                 items.push(step(&format!("Looked at part {n} of the log")));
                 items.push(words(&format!("{n}. {FOUND}")));
-                let mut done = command(STARTS, None, &[]);
-                (done.id, done.state) = (n + 100, came("", 0));
+                let mut done = command(STARTS, None);
+                (done.id, done.state) = (n + 100, CardState::Allowed);
                 items.push(Body::Card(done));
                 items.push(Body::Sent {
                     text: "And after that?".into(),
@@ -216,22 +198,17 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
                     attached: vec![],
                 });
             }
-            items.push(Body::Card(command(
-                STARTS,
-                Some("Starts the sound programs again."),
-                &[],
-            )));
+            items.push(Body::Card(command(STARTS, Some("Starts the sound programs again."))));
         }
         "answered" => {
-            items.push(Body::Card(command(COPIES, None, &[])));
+            items.push(Body::Card(command(COPIES, None)));
             let cards = [
-                (STARTS, came("", 0)),
-                ("grep -i underrun ~/.local/state/pipewire.log", came("", 1)),
+                (STARTS, CardState::Allowed),
+                ("systemctl --user enable wireplumber.service", CardState::AllowedAlways),
                 ("rm -r ~/.local/state/wireplumber", CardState::Refused),
-                ("sudo dnf downgrade wireplumber", CardState::YouDid),
             ];
             for (n, (text, state)) in cards.into_iter().enumerate() {
-                let mut card = command(text, None, &[]);
+                let mut card = command(text, None);
                 (card.id, card.state) = (n as u64 + 1, state);
                 items.insert(items.len() - 1, Body::Card(card));
             }
@@ -240,8 +217,8 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
             }
         }
         "files" | "no-pictures" | "files-reading" | "files-refused" | "files-many" | "files-sent" => {
-            let mut done = command(STARTS, None, &[]);
-            done.state = came("", 0);
+            let mut done = command(STARTS, None);
+            done.state = CardState::Allowed;
             items.push(Body::Card(done));
             items.push(step("Looked at both programs again"));
             items.push(words(
@@ -268,9 +245,12 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
             }
         }
         "running" => {
-            let mut card = command(COPIES, None, &[]);
-            card.state = CardState::Running(Instant::now() - Duration::from_secs(4));
+            let mut card = command(COPIES, None);
+            card.state = CardState::Allowed;
             items.push(Body::Card(card));
+            let mut runs = StepItem::made_up("Running a command", COPIES);
+            (runs.state, runs.output) = (Step::Running, String::new());
+            items.push(Body::Step(runs));
         }
         _ => items.extend(waiting(scene).into_iter().map(Body::Card)),
     }
@@ -278,14 +258,6 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
 }
 
 fn waiting(scene: &str) -> Vec<Card> {
-    let only = |way, text: &str, note| Card {
-        way,
-        facts: vec![Fact {
-            about: About::NotSeen,
-            text: format!("{MARLO} doesn't see what it prints. Tell it how it went."),
-        }],
-        ..command(text, Some(note), &[])
-    };
     let change = || {
         let speakers = |name: &str| SPEAKERS.replace("NAME", name);
         file(
@@ -297,65 +269,62 @@ fn waiting(scene: &str) -> Vec<Card> {
         "command" => vec![command(
             COPIES,
             Some("Copies your sound settings to Documents, then lists which of them changed since the update."),
-            &[],
         )],
-        "warnings" => vec![command(
-            "systemctl --user enable --now wireplumber.service",
-            Some("Makes the sound program start with your desktop again."),
-            &[OTHERS, "This runs by itself later, each time you log in."],
-        )],
-        "file" => vec![change()],
-        "changed" => vec![Card {
-            state: CardState::Changed(vec![String::new()], None),
-            ..change()
+        "always" => vec![Card {
+            always: vec!["Always allow systemctl --user".into()],
+            ..command(
+                "systemctl --user enable --now wireplumber.service",
+                Some("Makes the sound program start with your desktop again."),
+            )
         }],
-        "not-taken-back" => {
-            let why = "It was changed or removed since then, so it was left as it is. The old text is kept in \
-                       /home/ada/.local/share/sysman/before-changes/1798745900000000.";
+        "rights" => vec![command(
+            "pkexec dnf downgrade wireplumber",
+            Some("Goes back to the version from before today's update."),
+        )],
+        "secret" => vec![Card {
+            why: Some("This reads ~/.config/marlo/.env, which can hold passwords or keys.".into()),
+            ..command(
+                "cat ~/.config/marlo/.env",
+                Some("Looks which sound server your player is told to use."),
+            )
+        }],
+        "critical" => {
+            let text = "systemctl reboot";
             vec![Card {
-                state: CardState::TakenBack(vec![], Some(why.into())),
-                ..change()
+                critical: critical::of_command(&shell::read(text)),
+                ..command(text, Some("Starts the computer with the new kernel."))
             }]
         }
+        "file" => vec![change()],
+        "told" => vec![Card {
+            what: Arc::new(What::Told {
+                title: "Create an issue".into(),
+                input: Some("{\n  \"project\": \"wireplumber\",\n  \"title\": \"No sound after the update\"\n}".into()),
+                files: vec![],
+                changes: vec![],
+            }),
+            ..command("", Some("Tells the makers of the sound program about it."))
+        }],
         "large" => {
             let old: String = (0..3000).map(|n| format!("rule {n} = keep\n")).collect();
             vec![file(Some(old.clone()), old.replace("7 = keep", "7 = drop"))]
         }
-        "you" => vec![only(
-            Way::You {
-                why: "This needs the administrator's rights or may ask for your password, so sysman does not do it. You \
-                      can do it yourself in a terminal.",
-                copy: Some("sudo dnf downgrade wireplumber".into()),
-            },
-            "sudo dnf downgrade wireplumber",
-            "Goes back to the version from before today's update.",
-        )],
-        "nobody" => vec![Card {
-            facts: vec![],
-            ..only(
-                Way::Nobody("The command has characters in it that can't be seen. Do not use it."),
-                r"systemctl --user restart pipe\u{200b}wire",
-                "Starts the sound programs again.",
-            )
-        }],
         "long" => {
             let lines = (1..=60).map(|n| format!("cp ~/.config/pipewire/part-{n}.conf ~/Documents/part-{n}.conf"));
             vec![command(
                 &lines.collect::<Vec<_>>().join("\n"),
                 Some("Copies each of your sound settings to Documents."),
-                &["It writes over files in Documents that have the same names."],
             )]
         }
         "several" => (0..3)
             .map(|n| Card {
                 id: n,
-                ..command(STARTS, Some("Starts the sound programs again."), &[])
+                ..command(STARTS, Some("Starts the sound programs again."))
             })
             .collect(),
         _ => vec![command(
             STARTS,
             Some("Starts the sound programs again. A call may drop."),
-            &[OTHERS],
         )],
     }
 }
@@ -365,12 +334,11 @@ fn assist(items: Vec<Body>, state: State) -> Assist {
     let mut assist = Assist {
         name: MARLO.into(),
         state,
-        held: Some(Held::under(9)),
         items: VecDeque::new(),
         left_out: false,
         next_key: 0,
         talk: None,
-        closed: false,
+        closed: Arc::default(),
         news,
         teller,
         first: None,
@@ -378,18 +346,13 @@ fn assist(items: Vec<Body>, state: State) -> Assist {
         returned: vec![],
         stopped: false,
         untold: vec![],
-        runs: HashMap::new(),
-        kept: HashMap::new(),
-        one: Arc::default(),
-        stops: Stops::default(),
-        carded: HashSet::new(),
         about: Start::Words(String::new()),
         look: |_, _| Answer::default(),
         looking: None,
     };
     for mut body in items {
         if let Body::Card(card) = &mut body
-            && !is_active(&card.state)
+            && card.state != CardState::Open
         {
             card.mask = Mask::Done;
         }
@@ -399,11 +362,7 @@ fn assist(items: Vec<Body>, state: State) -> Assist {
 }
 
 fn ending(notice: Option<Notice>) -> State {
-    State::Ended(Ending {
-        notice,
-        gone: true,
-        own: OwnFiles::default(),
-    })
+    State::Ended(Ending { notice, gone: true })
 }
 
 fn words(text: &str) -> Body {
@@ -414,70 +373,35 @@ fn words(text: &str) -> Body {
     })
 }
 
-fn came(output: &str, code: i32) -> CardState {
-    CardState::Done(Outcome {
-        end: End::Code(code),
-        output: output.into(),
-        cut: false,
-        gone: true,
-        blind: false,
-    })
-}
-
-fn command(text: &str, note: Option<&str>, warnings: &[&str]) -> Card {
-    let fact = |about, text: String| Fact { about, text };
+fn command(text: &str, note: Option<&str>) -> Card {
     Card {
         id: 7,
         note: note.map(str::to_owned),
         what: Arc::new(What::Command {
             text: text.into(),
             lines: text.lines().count(),
-            shell: None,
-            folder: None,
+            input: None,
         }),
-        way: Way::Sysman,
-        can_take_back: false,
-        warnings: warnings.iter().map(|&w| w.to_owned()).collect(),
-        facts: vec![
-            fact(About::Sent, format!("What it prints is sent to {READER}.")),
-            fact(
-                About::Time,
-                "It is ended after 10 minutes. You can stop it before.".into(),
-            ),
-            fact(About::Undo, "sysman can't undo a command for you.".into()),
-        ],
+        why: None,
+        critical: None,
+        once: true,
+        always: vec![],
         state: CardState::Open,
+        step: String::new(),
         mask: Mask::No,
     }
 }
 
 fn file(before: Option<String>, after: String) -> Card {
-    let fact = |about, text: &str| Fact {
-        about,
-        text: text.into(),
-    };
     Card {
         what: Arc::new(What::Files(vec![FileChange {
             file: "~/.config/wireplumber/wireplumber.conf.d/51-speakers.conf".into(),
             before,
             after,
         }])),
-        can_take_back: true,
-        facts: vec![
-            fact(About::Open, "Close programs that have this file open."),
-            fact(
-                About::Undo,
-                "You can take this back while this talk is shown, as long as the file is not changed again.",
-            ),
-            fact(
-                About::Undo,
-                "The old text stays on this computer for 30 days, in /home/ada/.local/share/sysman/before-changes.",
-            ),
-        ],
         ..command(
             "",
             Some("Your speakers were set to a name that the new version no longer uses."),
-            &[],
         )
     }
 }

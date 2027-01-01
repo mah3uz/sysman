@@ -11,12 +11,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
-use sysman_config::xdg;
 
-use super::apart::{self, Apart};
-use super::limit::{self, Held, Power};
+use super::local;
 use super::need::OLDEST_NODE;
+use crate::assist::secret;
 
 pub(super) const VERSION_TAKES: Duration = Duration::from_secs(15);
 const VERSION_BYTES: u64 = 4096;
@@ -52,49 +52,6 @@ const SYSTEM: &[&str] = &[
     "/home/linuxbrew/.linuxbrew/bin",
 ];
 
-pub(super) const SETTINGS: &str = "{settings}";
-pub(super) const TEMPORARY: &str = "{temporary}";
-
-/// All that an agent learns of the environment besides its own names: other variables hold keys or make it ask less.
-const PASSED: &[&str] = &[
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "LANGUAGE",
-    "TZ",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "XDG_CACHE_HOME",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "NODE_EXTRA_CA_CERTS",
-];
-
-/// For agents that let their user choose among many.
-const PROVIDERS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "GOOGLE_GENERATIVE_AI_API_KEY",
-    "OPENROUTER_API_KEY",
-    "GROQ_API_KEY",
-    "MISTRAL_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "XAI_API_KEY",
-];
-
 struct Known {
     name: &'static str,
     program: &'static str,
@@ -103,18 +60,14 @@ struct Known {
     takes: Option<(&'static str, [u32; 3])>,
     args: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
-    /// Names of its own for an account or a model, passed on from sysman's environment.
-    keys: &'static [&'static [&'static str]],
-    /// Its asking mode counts on somebody else to hold it.
-    needs_hold: bool,
     modes: &'static [&'static str],
-    /// A file beside its folder; [`SETTINGS`] in `args` stands for it.
-    settings: Option<(&'static str, &'static str)>,
     meta: Option<fn() -> Value>,
-    apart: Option<fn() -> Apart>,
+    /// More variables, made out of those that are there.
+    makes: fn() -> Vec<(&'static str, String)>,
+    /// What it takes for a model can be another assistant.
+    acts_through: bool,
     /// The first of its versions that can be made to ask. Empty when each can.
     oldest: &'static str,
-    own: &'static [(&'static str, &'static str, &'static str)],
 }
 
 const PLAIN: Known = Known {
@@ -124,14 +77,11 @@ const PLAIN: Known = Known {
     takes: None,
     args: &[],
     env: &[],
-    keys: &[],
-    needs_hold: false,
     modes: &[],
-    settings: None,
     meta: None,
-    apart: None,
+    makes: Vec::new,
+    acts_through: false,
     oldest: "",
-    own: &[],
 };
 
 static KNOWN: &[Known] = &[
@@ -140,21 +90,8 @@ static KNOWN: &[Known] = &[
         program: "claude",
         adapter: Some("claude-agent-acp"),
         takes: Some(("CLAUDE_CODE_EXECUTABLE", [2, 1, 327])),
-        env: &[("DISABLE_AUTOUPDATER", "1"), ("CLAUDE_CODE_TMPDIR", TEMPORARY)],
-        keys: &[&[
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_BASE_URL",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-        ]],
         modes: &["default"],
         meta: Some(claude),
-        own: &[
-            ("CLAUDE_CONFIG_DIR", ".claude", ""),
-            ("", ".claude.json", ""),
-            ("XDG_CACHE_HOME", ".cache", "claude-cli-nodejs"),
-            ("XDG_STATE_HOME", ".local/state", "claude"),
-        ],
         ..PLAIN
     },
     Known {
@@ -162,55 +99,31 @@ static KNOWN: &[Known] = &[
         program: "codex",
         adapter: Some("codex-acp"),
         takes: Some(("CODEX_PATH", [0, 166, 0])),
-        env: &[("CODEX_ACP_EXTERNAL_SANDBOX", "true")],
-        keys: &[&["OPENAI_API_KEY", "CODEX_API_KEY"]],
-        needs_hold: true,
-        modes: &["external-sandbox"],
-        apart: Some(Apart::codex),
-        own: &[("CODEX_HOME", ".codex", "")],
+        modes: &["read-only"],
         ..PLAIN
     },
     Known {
         name: "Gemini",
         program: "gemini",
-        args: &[
-            "--acp",
-            "--approval-mode",
-            "default",
-            "--admin-policy",
-            SETTINGS,
-            "--extensions",
-            "none",
-            "--allowed-mcp-server-names",
-            "none",
-        ],
-        apart: Some(Apart::gemini),
+        args: &["--acp", "--approval-mode", "default"],
         modes: &["default"],
-        settings: Some(("policy.toml", GEMINI)),
-        keys: &[&[
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "GOOGLE_CLOUD_PROJECT",
-            "GOOGLE_CLOUD_LOCATION",
-            "GOOGLE_GENAI_USE_VERTEXAI",
-            "GOOGLE_APPLICATION_CREDENTIALS",
-        ]],
-        own: &[("GEMINI_CLI_HOME", "", ".gemini")],
+        ..PLAIN
+    },
+    // `antigravity` is the desktop app, which opens a window when it is run.
+    Known {
+        name: "Antigravity",
+        program: "agy",
+        args: &["acp"],
+        modes: &["default"],
+        oldest: "1.5",
         ..PLAIN
     },
     Known {
         name: "OpenCode",
         program: "opencode",
         args: &["acp"],
-        settings: Some(("opencode.json", apart::OPENCODE)),
-        apart: Some(Apart::opencode),
-        keys: &[PROVIDERS, &["OPENCODE_API_KEY"]],
+        makes: || vec![(OPENCODE, opencode(env::var(OPENCODE).ok().as_deref()))],
         oldest: "2.5",
-        own: &[
-            ("XDG_DATA_HOME", ".local/share", "opencode"),
-            ("XDG_STATE_HOME", ".local/state", "opencode"),
-            ("XDG_CACHE_HOME", ".cache", "opencode"),
-        ],
         ..PLAIN
     },
     Known {
@@ -218,31 +131,53 @@ static KNOWN: &[Known] = &[
         program: "goose",
         args: &["acp"],
         env: &[("GOOSE_MODE", "approve")],
-        keys: &[PROVIDERS, &["GOOSE_PROVIDER", "GOOSE_MODEL"]],
         modes: &["approve"],
-        meta: Some(apart::goose_tools),
-        apart: Some(Apart::goose),
+        acts_through: true,
         oldest: "1.40",
-        own: &[
-            ("XDG_CONFIG_HOME", ".config", "goose"),
-            ("XDG_DATA_HOME", ".local/share", "goose"),
-            ("XDG_STATE_HOME", ".local/state", "goose"),
-        ],
         ..PLAIN
     },
 ];
 
-/// Settings of the user can allow commands beforehand or run hooks; without them each change is asked for.
+/// They come on top of the user's settings, and there a rule that asks counts for more than one that allows.
 fn claude() -> Value {
-    json!({ "claudeCode": { "options": { "settingSources": [], "allowDangerouslySkipPermissions": false } } })
+    let ask: Vec<_> = secret::PLACES.iter().map(|place| format!("Read({place})")).collect();
+    json!({ "claudeCode": { "options": {
+        "allowDangerouslySkipPermissions": false,
+        "settings": { "permissions": { "ask": ask } },
+    } } })
 }
 
-/// Of the highest rank, so that nothing the user allowed beforehand passes unasked.
-const GEMINI: &str = r#"[[rule]]
-toolName = ["run_shell_command", "write_file", "replace", "web_fetch", "invoke_agent", "activate_skill", "mcp_*"]
-decision = "ask_user"
-priority = 999
-"#;
+/// Settings that it reads after those of the user.
+pub(super) const OPENCODE: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// It has no mode that asks, and a permission that asks would undo what the user denies. This policy does not.
+fn opencode(set: Option<&str>) -> String {
+    let mut settings = set
+        .and_then(|set| serde_json::from_str::<Value>(&without_comments(set)).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let mut policies = match settings["policies"].take() {
+        Value::Array(policies) => policies,
+        _ => vec![],
+    };
+    policies.extend(asking());
+    settings["policies"] = policies.into();
+    settings.to_string()
+}
+
+pub(super) fn asking() -> [Value; 3] {
+    [("*", "deny"), ("glob:*", "allow"), ("external_directory:*", "allow")]
+        .map(|(resource, effect)| json!({ "action": "experimental.tool.auto", "resource": resource, "effect": effect }))
+}
+
+/// OpenCode also takes JSON with comments and with a comma after the last of a list.
+fn without_comments(text: &str) -> String {
+    let drop = |text: &str, what: &str| {
+        let pattern = Regex::new(&format!(r#"("(?:\\.|[^"\\])*")|{what}"#)).expect("a constant");
+        pattern.replace_all(text, "$1$2").into_owned()
+    };
+    drop(&drop(text, r"//[^\n]*|/\*(?s:.*?)\*/"), r",(\s*[\]}])")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -260,12 +195,12 @@ pub enum Missing {
     Adapter(&'static str),
     /// Only from this version on is it known how to make it ask.
     Newer(&'static str),
-    /// It asks only where the kernel can hold it, and this one can't.
-    Hold,
     /// Its version decides, and it was not run to learn it.
     Unasked,
     /// What connects it is there, but not the Node.js that runs it.
     Node,
+    /// Of a model on this computer: why it can't be used.
+    Model(local::Lack),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,12 +208,11 @@ pub struct Launch {
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
-    pub(super) passes: Vec<String>,
     pub(super) modes: Vec<String>,
-    pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
-    pub(super) apart: Option<Apart>,
-    pub(crate) own: Vec<PathBuf>,
+    pub(super) acts_through: bool,
+    /// The one model that it may use, as it names it itself.
+    pub(super) only: Option<String>,
 }
 
 #[cfg(any(test, debug_assertions, feature = "test-support"))]
@@ -289,24 +223,22 @@ impl Launch {
             program: "/nonexistent".into(),
             args: vec![],
             env: BTreeMap::new(),
-            passes: vec![],
             modes: vec![],
-            settings: None,
             meta: None,
-            apart: None,
-            own: vec![],
+            acts_through: false,
+            only: None,
         }
     }
 }
 
 /// Runs a program only where its version decides, which can take seconds.
 pub fn find() -> Vec<Agent> {
-    look(&usual(), &limit::held(), Some(VERSION_TAKES))
+    look(&usual(), Some(VERSION_TAKES))
 }
 
 /// As [`find`], but runs nothing.
 pub fn present() -> Vec<Agent> {
-    look(&usual(), &limit::held(), None)
+    look(&usual(), None)
 }
 
 pub(super) fn usual() -> Vec<PathBuf> {
@@ -387,20 +319,9 @@ fn has_others(group: u32, me: u32, users: &str, groups: &str) -> bool {
             .any(|u| number(u, 3) == Some(group) && !harmless(number(u, 2)))
 }
 
-/// The part of `all` that an agent is given: a short list and the names in `passes`.
-pub(crate) fn environment(
-    all: impl IntoIterator<Item = (OsString, OsString)>,
-    passes: &[String],
-) -> BTreeMap<String, String> {
-    all.into_iter()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(name, _)| PASSED.contains(&name.as_str()) || name.starts_with("LC_") || passes.contains(name))
-        .collect()
-}
-
 #[cfg(test)]
-fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
-    look(folders, held, Some(VERSION_TAKES))
+fn search(folders: &[PathBuf]) -> Vec<Agent> {
+    look(folders, Some(VERSION_TAKES))
 }
 
 pub(super) fn place(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
@@ -414,40 +335,44 @@ fn can_run(file: &Path) -> bool {
 }
 
 /// Without `ask` no program is run.
-pub(super) fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>) -> Vec<Agent> {
+pub(super) fn look(folders: &[PathBuf], ask: Option<Duration>) -> Vec<Agent> {
+    KNOWN.iter().filter_map(|known| agent(known, folders, ask)).collect()
+}
+
+pub(super) fn one(name: &str, folders: &[PathBuf], ask: Option<Duration>) -> Option<Agent> {
+    agent(known(name)?, folders, ask)
+}
+
+fn agent(known: &Known, folders: &[PathBuf], ask: Option<Duration>) -> Option<Agent> {
     let place = |name: &str| place(name, folders);
-    let hosted = KNOWN.iter().filter_map(|known| {
-        let own = place(known.program);
-        let speaks = known.adapter.map_or_else(|| own.clone(), &place);
-        let program = own.clone().or_else(|| speaks.clone())?;
-        let decides = !known.oldest.is_empty() || known.takes.is_some() && own.is_some() && speaks.is_some();
-        let version = ask
-            .filter(|_| decides)
-            .and_then(|within| version(&program, folders, within));
-        let hosting = match (speaks, known.adapter) {
-            (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
-            (Some(_), _) if !known.oldest.is_empty() && ask.is_none() => Err(Missing::Unasked),
-            (Some(_), _) if parts(version.as_deref().unwrap_or_default()) < parts(known.oldest) => {
-                Err(Missing::Newer(known.oldest))
-            }
-            (Some(_), _) if known.needs_hold && !held.stops(Power::WriteFiles) => Err(Missing::Hold),
-            (Some(speaks), Some(_)) if is_for_node(&speaks) && !has_node(speaks.parent(), folders, ask) => {
-                Err(Missing::Node)
-            }
-            (Some(speaks), _) => {
-                // One that did not say its version is still better than none.
-                let own = own.filter(|_| version.as_deref().is_none_or(|version| fits(known, version)));
-                Ok(launch(known, speaks, own.as_deref(), folders))
-            }
-        };
-        Some(Agent {
-            name: known.name,
-            program,
-            version,
-            hosting,
-        })
-    });
-    hosted.collect()
+    let own = place(known.program);
+    let speaks = known.adapter.map_or_else(|| own.clone(), &place);
+    let program = own.clone().or_else(|| speaks.clone())?;
+    let decides = !known.oldest.is_empty() || known.takes.is_some() && own.is_some() && speaks.is_some();
+    let version = ask
+        .filter(|_| decides)
+        .and_then(|within| version(&program, folders, within));
+    let hosting = match (speaks, known.adapter) {
+        (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
+        (Some(_), _) if !known.oldest.is_empty() && ask.is_none() => Err(Missing::Unasked),
+        (Some(_), _) if parts(version.as_deref().unwrap_or_default()) < parts(known.oldest) => {
+            Err(Missing::Newer(known.oldest))
+        }
+        (Some(speaks), Some(_)) if is_for_node(&speaks) && !has_node(speaks.parent(), folders, ask) => {
+            Err(Missing::Node)
+        }
+        (Some(speaks), _) => {
+            // One that did not say its version is still better than none.
+            let own = own.filter(|_| version.as_deref().is_none_or(|version| fits(known, version)));
+            Ok(launch(known, speaks, own.as_deref(), folders))
+        }
+    };
+    Some(Agent {
+        name: known.name,
+        program,
+        version,
+        hosting,
+    })
 }
 
 fn fits(known: &Known, version: &str) -> bool {
@@ -476,10 +401,6 @@ pub(super) fn connector(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     place(known(name)?.adapter?, folders)
 }
 
-pub(super) fn can_be_held(name: &str, held: &Held) -> bool {
-    known(name).is_none_or(|known| !known.needs_hold || held.stops(Power::WriteFiles))
-}
-
 fn is_for_node(program: &Path) -> bool {
     let mut start = vec![];
     let read = File::open(program).and_then(|file| file.take(SHEBANG_BYTES).read_to_end(&mut start));
@@ -496,8 +417,13 @@ pub(super) fn has_node(beside: Option<&Path>, folders: &[PathBuf], ask: Option<D
 }
 
 fn launch(known: &Known, program: PathBuf, own: Option<&Path>, folders: &[PathBuf]) -> Launch {
-    let mut env: BTreeMap<_, _> = known.env.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
-    if let Some(path) = path_for(&program, folders).into_string().ok().filter(|p| !p.is_empty()) {
+    let set = known.env.iter().map(|&(name, value)| (name, value.to_owned()));
+    let mut env: BTreeMap<_, _> = set
+        .chain((known.makes)())
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
+    let all = with_all(&env::var_os("PATH").unwrap_or_default(), folders);
+    if let Some(path) = path_for(&program, &all).into_string().ok().filter(|p| !p.is_empty()) {
         env.insert("PATH".to_owned(), path);
     }
     if let (Some((variable, _)), Some(own)) = (known.takes, own) {
@@ -507,29 +433,25 @@ fn launch(known: &Known, program: PathBuf, own: Option<&Path>, folders: &[PathBu
         program,
         args: known.args.iter().map(|&a| a.to_owned()).collect(),
         env,
-        passes: known
-            .keys
-            .concat()
-            .into_iter()
-            .chain(known.own.iter().map(|own| own.0))
-            .map(str::to_owned)
-            .collect(),
         modes: known.modes.iter().map(|&m| m.to_owned()).collect(),
-        settings: known.settings.map(|(name, text)| (name.to_owned(), text.to_owned())),
         meta: known.meta.map(|make| make()),
-        apart: known.apart.map(|make| make()),
-        own: known
-            .own
-            .iter()
-            .map(|(variable, without, below)| {
-                let base = xdg(variable, without);
-                if below.is_empty() { base } else { base.join(below) }
-            })
-            .collect(),
+        acts_through: known.acts_through,
+        only: None,
     }
 }
 
-/// A script beside its interpreter must find that one first, and a program started from a menu has a short `PATH`.
+/// The user's own `PATH`, and after it where sysman finds programs: one that starts from a menu has a short one.
+fn with_all(path: &OsString, folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut all: Vec<_> = env::split_paths(path).collect();
+    for folder in folders {
+        if !all.contains(folder) {
+            all.push(folder.clone());
+        }
+    }
+    all
+}
+
+/// A script beside its interpreter must find that one first.
 fn path_for(program: &Path, folders: &[PathBuf]) -> OsString {
     let own = program.parent().map(Path::to_owned);
     let rest = folders.iter().filter(|f| Some(*f) != own.as_ref()).cloned();
@@ -545,8 +467,6 @@ fn major(version: Option<&str>) -> u32 {
 fn version(program: &Path, folders: &[PathBuf], takes: Duration) -> Option<String> {
     let mut child = Command::new(program)
         .arg("--version")
-        .env_clear()
-        .envs(environment(env::vars_os(), &[]))
         .env("PATH", path_for(program, folders))
         .current_dir("/")
         .stdin(Stdio::null())
@@ -595,7 +515,7 @@ mod tests {
         let bin = home.path().join(".local/bin");
         program(&bin, "claude", ": > \"$0.ran\"");
         program(&bin, "opencode", "echo 2.4.6");
-        let find = || search(std::slice::from_ref(&bin), &limit::held());
+        let find = || search(std::slice::from_ref(&bin));
         let found = find();
         let of = |name: &str| found.iter().find(|a| a.name == name).unwrap();
         assert_eq!(of("OpenCode").version.as_deref(), Some("2.4.6"));
@@ -603,7 +523,7 @@ mod tests {
         assert_eq!(
             of("OpenCode").hosting,
             Err(Missing::Newer("2.5")),
-            "nothing in it outranks what its user allowed"
+            "it is not known how to make it ask"
         );
         assert!(
             !found.iter().any(|a| a.name == "Codex"),
@@ -625,13 +545,37 @@ mod tests {
     }
 
     #[test]
+    fn both_of_google_are_listed_and_its_desktop_app_is_never_run() {
+        let bin = tempfile::tempdir().unwrap();
+        program(bin.path(), "antigravity", ": > \"$0.ran\"; echo 2.43.1");
+        program(bin.path(), "gemini", "echo 0.74.1");
+        let names = || {
+            let found = search(&[bin.path().to_owned()]);
+            found
+                .into_iter()
+                .map(|a| (a.name, a.hosting.is_ok()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(), [("Gemini", true)]);
+        assert!(!bin.path().join("antigravity.ran").exists(), "it would open a window");
+        program(bin.path(), "agy", "echo 1.4.9");
+        assert_eq!(
+            names(),
+            [("Gemini", true), ("Antigravity", false)],
+            "it can't be hosted yet"
+        );
+        program(bin.path(), "agy", "echo 1.5.0");
+        assert_eq!(names(), [("Gemini", true), ("Antigravity", true)]);
+    }
+
+    #[test]
     fn a_connector_is_told_of_the_users_own_program_from_the_version_on_that_it_can_use() {
         let bin = tempfile::tempdir().unwrap();
         program(bin.path(), "claude-agent-acp", "");
         program(bin.path(), "codex-acp", "");
         let told = |own: &str, version: &str, variable: &str| {
             program(bin.path(), own, version);
-            let found = search(&[bin.path().to_owned()], &Held::under(9));
+            let found = search(&[bin.path().to_owned()]);
             let agent = found.into_iter().find(|a| a.program.ends_with(own)).unwrap();
             agent.hosting.unwrap().env.get(variable).cloned()
         };
@@ -648,27 +592,9 @@ mod tests {
         // a page that only tells how things are must not start a program of another maker
         let bin = tempfile::tempdir().unwrap();
         program(bin.path(), "opencode", ": > \"$0.ran\"; echo 2.0.0");
-        let found = look(&[bin.path().to_owned()], &limit::held(), None);
+        let found = look(&[bin.path().to_owned()], None);
         assert_eq!(found[0].hosting, Err(Missing::Unasked));
         assert!(!bin.path().join("opencode.ran").exists());
-    }
-
-    #[test]
-    fn codex_is_not_offered_where_nothing_holds_it() {
-        let home = tempfile::tempdir().unwrap();
-        program(home.path(), "codex-acp", "echo 2.18.0");
-        let hosting = |abi| search(&[home.path().to_owned()], &Held::under(abi)).remove(0).hosting;
-        assert_eq!(
-            hosting(0),
-            Err(Missing::Hold),
-            "its asking mode has no sandbox of its own"
-        );
-        assert_eq!(
-            hosting(8),
-            Err(Missing::Hold),
-            "a request to another program gets round it"
-        );
-        assert!(hosting(9).is_ok());
     }
 
     #[test]
@@ -696,7 +622,7 @@ mod tests {
         let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         let listed = || {
             let path = OsString::from(&bin);
-            search(&folders(&path, home.path())[..1], &limit::held())
+            search(&folders(&path, home.path())[..1])
                 .iter()
                 .any(|a| a.program.starts_with(&bin))
         };
@@ -724,30 +650,138 @@ mod tests {
         assert!(others(7), "nothing is known about it");
     }
 
+    fn of(name: &str) -> Launch {
+        launch(known(name).unwrap(), "/opt/x/bin/it".into(), None, &["/opt/y".into()])
+    }
+
     #[test]
-    fn an_agent_is_given_its_own_key_and_none_of_the_others() {
-        let names = [
-            "HOME",
-            "LC_TIME",
-            "PATH",
-            "ANTHROPIC_API_KEY",
-            "GITHUB_TOKEN",
-            "OPENAI_API_KEY",
-            "CLAUDE_CONFIG_DIR",
-            "GOOSE_MODE",
-            "NODE_OPTIONS",
-            "LD_PRELOAD",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "XDG_RUNTIME_DIR",
-            "WAYLAND_DISPLAY",
-            "DISPLAY",
-            "SSH_AUTH_SOCK",
-            "TMUX",
+    fn each_is_started_so_that_it_asks_before_it_changes_something() {
+        assert_eq!(of("Claude").modes, ["default"]);
+        assert_eq!(of("Codex").modes, ["read-only"]);
+        assert_eq!(of("Gemini").modes, ["default"]);
+        assert_eq!(of("Antigravity").modes, ["default"]);
+        assert!(
+            of("Gemini")
+                .args
+                .ends_with(&["--approval-mode".into(), "default".into()])
+        );
+        let goose = of("goose");
+        assert_eq!(
+            (goose.modes, goose.env["GOOSE_MODE"].as_str()),
+            (vec!["approve".into()], "approve")
+        );
+        let settings = of("OpenCode").env[OPENCODE].clone();
+        for (action, effect) in [("shell", "ask"), ("read", "ask"), ("edit", "ask"), ("glob", "allow")] {
+            assert_eq!(decides(&[], &settings, &[], action), effect, "{action}");
+        }
+    }
+
+    /// As OpenCode does it: the last permission that fits, and then a policy can make a question of what is not denied.
+    fn decides(global: &[Value], ours: &str, agent: &[Value], action: &str) -> String {
+        let ours: Value = serde_json::from_str(ours).unwrap();
+        let list = |name: &str| ours[name].as_array().cloned().unwrap_or_default();
+        let last = |rules: &[Value], field: &str, names: [&str; 2]| {
+            let fits = rules.iter().rfind(|rule| names.iter().any(|name| rule[field] == *name));
+            fits.map(|rule| rule["effect"].as_str().unwrap().to_owned())
+        };
+        let permissions = [global, &list("permissions"), agent].concat();
+        let permitted = last(&permissions, "action", [action, "*"]).unwrap_or("allow".into());
+        let mut policies = list("policies");
+        policies.retain(|policy| policy["action"] == "experimental.tool.auto");
+        let automatic = last(&policies, "resource", [&format!("{action}:*"), "*"]);
+        if permitted != "deny" && automatic.as_deref() == Some("deny") {
+            return "ask".into();
+        }
+        permitted
+    }
+
+    fn rule(action: &str, effect: &str) -> Value {
+        json!({ "action": action, "resource": "*", "effect": effect })
+    }
+
+    #[test]
+    fn what_the_user_denied_to_opencode_stays_denied_and_what_they_allowed_asks() {
+        let theirs = [
+            rule("*", "allow"),
+            rule("edit", "deny"),
+            rule("glob", "deny"),
+            rule("external_directory", "deny"),
         ];
-        let all = names.map(|name| (name.into(), "x".into()));
-        let claude = launch(&KNOWN[0], "/usr/bin/claude-agent-acp".into(), None, &[]);
-        let passed: Vec<_> = environment(all, &claude.passes).into_keys().collect();
-        assert_eq!(passed, ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME", "LC_TIME"]);
+        let ours = opencode(None);
+        for action in ["edit", "glob", "external_directory"] {
+            assert_eq!(decides(&theirs, &ours, &[], action), "deny", "{action}");
+            assert_eq!(decides(&[], &ours, &theirs, action), "deny", "{action} of one agent");
+        }
+        assert_eq!(decides(&theirs, &ours, &[], "shell"), "ask");
+        assert_eq!(decides(&[], &ours, &theirs, "shell"), "ask", "also where one agent may");
+    }
+
+    #[test]
+    fn settings_with_comments_are_kept_and_broken_ones_do_not_stop_it() {
+        let theirs = r#"{
+            // "model": "old",
+            "model": "a//b /* c */ \" , ]", /* one
+            or two */
+            "permissions": [{ "action": "shell", "resource": "*", "effect": "deny", }, // never
+            ],
+        }"#;
+        let ours = opencode(Some(theirs));
+        let settings: Value = serde_json::from_str(&ours).unwrap();
+        assert_eq!(settings["model"], "a//b /* c */ \" , ]");
+        assert_eq!(decides(&[], &ours, &[], "shell"), "deny");
+        for broken in ["", "{", "[]", "7", "{ /* }", r#"{ "policies": 7 }"#] {
+            assert_eq!(decides(&[], &opencode(Some(broken)), &[], "shell"), "ask", "{broken}");
+        }
+    }
+
+    #[test]
+    fn what_the_user_set_stays_and_only_the_asking_is_added() {
+        for known in KNOWN {
+            let launch = launch(known, "/opt/x/bin/it".into(), None, &[]);
+            let ours = ["PATH", "GOOSE_MODE", OPENCODE];
+            assert!(
+                launch.env.keys().all(|name| ours.contains(&name.as_str())),
+                "{:?}",
+                launch.env
+            );
+            for off in ["settingSources", "none", "admin-policy", "CODEX_HOME"] {
+                assert!(!format!("{launch:?}").contains(off), "{}: {off}", known.name);
+            }
+        }
+        let automatic = json!({ "action": "experimental.tool.auto", "resource": "*", "effect": "allow" });
+        let theirs = json!({ "model": "m", "permissions": [rule("*", "allow")], "policies": [automatic] });
+        let ours = opencode(Some(&theirs.to_string()));
+        let settings: Value = serde_json::from_str(&ours).unwrap();
+        assert_eq!(settings["model"], "m");
+        assert_eq!(settings["permissions"], theirs["permissions"]);
+        assert_eq!(settings["policies"][0], theirs["policies"][0], "it is theirs");
+        assert_eq!(decides(&[], &ours, &[], "shell"), "ask", "and ours comes after it");
+    }
+
+    #[test]
+    fn claude_asks_before_it_reads_a_secret_whatever_the_user_allowed() {
+        let meta = of("Claude").meta.unwrap();
+        let ask = &meta["claudeCode"]["options"]["settings"]["permissions"]["ask"];
+        let ask: Vec<String> = serde_json::from_value(ask.clone()).unwrap();
+        for rule in ["Read(~/.ssh/**)", "Read(//**/.env)", "Read(//**/*.pem)"] {
+            assert!(ask.iter().any(|has| has == rule), "{rule}");
+        }
+        assert!(
+            ask.iter()
+                .all(|rule| rule.starts_with("Read(~/") || rule.starts_with("Read(//")),
+            "anything else counts from the folder of the talk: {ask:?}"
+        );
+    }
+
+    #[test]
+    fn the_path_is_the_users_own_with_what_sysman_finds_after_it() {
+        let folders = ["/opt/y".into(), "/usr/bin".into()];
+        let all = with_all(&"/home/me/.asdf/shims:/usr/bin".into(), &folders);
+        assert_eq!(all, ["/home/me/.asdf/shims", "/usr/bin", "/opt/y"].map(PathBuf::from));
+        assert_eq!(
+            path_for(Path::new("/opt/y/it"), &all),
+            "/opt/y:/home/me/.asdf/shims:/usr/bin"
+        );
     }
 
     #[test]

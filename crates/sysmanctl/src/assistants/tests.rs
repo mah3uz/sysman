@@ -67,10 +67,13 @@ fn what_would_install_or_remove_is_no_command_here() {
 
 #[test]
 fn a_wrong_name_is_answered_with_the_right_ones() {
-    let Err(why) = run("/dev/null/ui.toml".as_ref(), false, Format::Text, "first gemini") else {
-        panic!();
-    };
-    assert!(why.ends_with("there are Claude, Codex, OpenCode, goose."), "{why}");
+    for (line, typed) in [("first gemini", "gemini"), ("first local modle", "local modle")] {
+        let Err(why) = run("/dev/null/ui.toml".as_ref(), false, Format::Text, line) else {
+            panic!();
+        };
+        let right = format!("no assistant {typed:?}; there are Claude, Codex, OpenCode, goose.");
+        assert!(why.ends_with(&right), "{why}");
+    }
 }
 
 #[test]
@@ -113,4 +116,47 @@ fn json_has_a_stable_name_for_every_state_and_what_to_do() {
     assert_eq!(keys, ["name", "maker", "state", "first", "program", "command", "page"]);
     assert!(all[1]["command"].as_str().unwrap().starts_with("npm "));
     assert!(all[3]["page"].as_str().unwrap().starts_with("https://"));
+}
+
+#[test]
+fn the_model_on_this_computer_says_what_it_lacks_and_can_go_first() {
+    use sysman_data::agent::{Agent, Missing};
+    let look = |lack| {
+        let hosting = Err(Missing::Model(lack));
+        let agent = Agent {
+            name: local::NAME,
+            program: PathBuf::new(),
+            version: None,
+            hosting,
+        };
+        let local = local::Local {
+            agent,
+            servers: vec![],
+            chosen: None,
+        };
+        vec![need::of_local(&local)]
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let run = |lack, line: &str| {
+        let options = Options {
+            words: line.split_whitespace().map(str::to_owned).collect(),
+            ..Options::default()
+        };
+        let world = World {
+            look: &|| look(lack),
+            prefs: dir.path().join("ui.toml"),
+            root: false,
+        };
+        run_with(&options, &world).unwrap().text
+    };
+    let host = run(local::Lack::Host, "list");
+    assert!(host.contains("Local model (this computer): Not installed") && host.contains("OpenCode"));
+    assert!(host.contains("https://opencode.ai/"), "{host}");
+    let gone = run(local::Lack::Gone, "list");
+    assert!(
+        gone.contains("Not connected") && gone.contains("choose another model"),
+        "{gone}"
+    );
+    assert!(run(local::Lack::Gone, "first local model").contains("Ask uses Local model first"));
+    assert!(run(local::Lack::Gone, "list").contains("goes first"));
 }

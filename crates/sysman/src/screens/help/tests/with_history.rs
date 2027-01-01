@@ -5,7 +5,6 @@ use gpui_component::WindowExt;
 use tempfile::TempDir;
 
 use super::super::assistant::{Assistant, assistant};
-use super::super::guard::REST;
 use super::super::kept::{EVERY, tidy_every_day};
 use super::super::written;
 use super::with_assistant::{COMMAND, LONGEST, Scene, TELLS, draw, runs};
@@ -179,38 +178,21 @@ fn no_question_of_a_long_conversation_is_lost(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_output_no_content_and_nothing_sent_along_is_kept(cx: &mut TestAppContext) {
     let _dir = history();
-    let command = format!("echo made$((40+2))here; {COMMAND}");
-    let mut scene = Scene::command(&command, cx);
-    scene.pass(REST * 2);
+    let mut scene = Scene::command(COMMAND, cx);
     scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none() && matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle));
+    scene.idle();
     scene.pass(EVERY);
     let output = scene.assistant.read_with(scene.cx, |a, _| {
-        let mut cards = a
-            .talking
-            .as_ref()
-            .unwrap()
-            .assist
-            .items()
-            .filter_map(|i| match &i.body {
-                crate::data::assist::Body::Card(card) => Some(card.state.clone()),
-                _ => None,
-            });
-        cards.next_back()
+        let mut items = a.talking.as_ref().unwrap().assist.items();
+        items.find_map(|item| match &item.body {
+            Body::Step(step) => Some(step.output.clone()),
+            _ => None,
+        })
     });
-    let Some(CardState::Done(outcome)) = output else {
-        panic!("{output:?}")
-    };
-    assert!(outcome.output.contains("made42here"), "{outcome:?}");
-    let mut kept = on_disk().remove(0);
-    // the made-up assistant repeats all that it is told, and its words are its own
-    kept.asks[0].talk.retain(|line| line.by != By::Assistant);
-    let written = format!("{kept:?}");
-    assert!(
-        written.contains("echo made$((40+2))here"),
-        "the command is kept: {written}"
-    );
-    assert!(!written.contains("made42here"), "what it printed is kept: {written}");
+    assert!(output.as_ref().is_some_and(|o| o.contains("it is set")), "{output:?}");
+    let written = format!("{:?}", on_disk().remove(0));
+    assert!(written.contains("echo it ran"), "the command is kept: {written}");
+    assert!(!written.contains("it is set"), "what it printed is kept: {written}");
 }
 
 #[gpui::test]
@@ -251,9 +233,8 @@ fn a_deleted_conversation_stays_deleted_while_its_assistant_writes(cx: &mut Test
     assert_eq!(on_disk().len(), 1);
     // as from another program, so that the talk here still goes on
     asks::remove(&id).unwrap();
-    scene.pass(REST * 2);
     scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
+    scene.idle();
     scene.pass(EVERY * 3);
     assert_eq!(on_disk(), [], "it came back");
     assert!(
@@ -286,7 +267,7 @@ fn deleting_the_conversation_of_a_running_assistant_ends_it(cx: &mut TestAppCont
     });
     scene.pass(EVERY * 3);
     assert_eq!(on_disk(), []);
-    assert_eq!(scene.ran(), "");
+    assert!(!scene.did());
     assert!(scene.assistant.read_with(scene.cx, |a, _| a.kept()) > kept);
 }
 
@@ -295,10 +276,8 @@ fn deleting_the_conversation_of_a_running_assistant_ends_it(cx: &mut TestAppCont
 fn a_card_is_allowed_only_on_the_page_of_its_own_conversation(cx: &mut TestAppContext) {
     let _dir = history();
     let mut scene = Scene::command(COMMAND, cx);
-    scene.pass(REST * 2);
     let id = shown(scene.cx).unwrap();
     let card = scene.assistant.read_with(scene.cx, |a, _| a.open_card().unwrap().id);
-    let help = help(&scene.shell, scene.cx);
     show_new(scene.cx);
     ask_in_words("the screen flickers", scene.cx);
     let there = |a: &Assistant| a.at_work().map(|(id, waits)| (id.to_owned(), waits));
@@ -309,20 +288,18 @@ fn a_card_is_allowed_only_on_the_page_of_its_own_conversation(cx: &mut TestAppCo
         "it goes on while another one is read"
     );
     assert!(scene.cx.debug_bounds("card-allow").is_none());
-    scene.pass(REST * 2);
-    help.update(scene.cx, |help, cx| help.allow(card, cx));
+    scene
+        .assistant
+        .update(scene.cx, |a, cx| a.change(|assist| assist.allow(card), cx));
     scene.pass(LONGEST);
-    assert_eq!(scene.ran(), "", "it was allowed from a page where it does not stand");
+    assert!(!scene.did(), "it was allowed from a page where it does not stand");
 
     scene.assistant.update(scene.cx, |a, cx| a.show(&id, cx));
     draw(scene.cx);
     assert!(scene.waits());
     scene.press("card-allow");
-    assert!(scene.waits(), "it only just appeared again");
-    scene.pass(REST * 2);
-    scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(scene.ran(), "it ran\n");
+    scene.idle();
+    assert!(scene.did());
 }
 
 #[gpui::test]
@@ -596,9 +573,8 @@ fn what_an_assistant_says_without_a_history_is_not_added_later(cx: &mut TestAppC
     scene.pass(EVERY);
     let before = on_disk().remove(0);
     scene.assistant.update(scene.cx, |a, _| a.keeps = || false);
-    scene.pass(REST * 2);
     scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none() && matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle));
+    scene.idle();
     scene.pass(EVERY);
     scene.assistant.update(scene.cx, |a, _| a.keeps = || true);
     ask_in_words("after", scene.cx);
@@ -913,21 +889,14 @@ fn no_field_that_is_not_to_be_kept_is_in_the_file(cx: &mut TestAppContext) {
     });
     let of_card = card.as_mut().expect("a card");
     of_card.note = Some("no-note".into());
-    of_card.warnings = vec!["no-warning".into()];
-    of_card.facts.iter_mut().for_each(|fact| fact.text = "no-fact".into());
+    of_card.why = Some("no-why".into());
     let with = |what: What| {
         let mut card = card.clone().unwrap();
         card.what = what.into();
         Body::Card(card)
     };
     let mut done = card.clone().unwrap();
-    done.state = CardState::Done(crate::data::assist::Outcome {
-        end: crate::data::assist::End::Stopped,
-        output: "no-card-output".into(),
-        cut: false,
-        gone: true,
-        blind: false,
-    });
+    done.state = CardState::Allowed;
     let attached = |name: &str| Attached {
         name: name.into(),
         size: "no-size".into(),

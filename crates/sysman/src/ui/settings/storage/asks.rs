@@ -84,9 +84,7 @@ pub(super) fn about() -> String {
 pub(super) fn question() -> Confirm {
     Confirm {
         title: "Delete all conversations?".into(),
-        explain: "Every conversation kept from Ask is removed. Your cases and the old texts of files that Ask changed \
-                  stay. It cannot be undone."
-            .into(),
+        explain: "Every conversation kept from Ask is removed. Your cases stay. It cannot be undone.".into(),
         action: "Delete conversations",
         danger: true,
     }

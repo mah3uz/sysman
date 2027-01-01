@@ -1,15 +1,18 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Task, div,
+    AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, div,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::{Assistants, assistants};
+use crate::data::agent::local::NAME as LOCAL;
 use crate::data::agent::need::{Assistant, State};
 use crate::ui::theme::rem_px;
 use crate::ui::widgets::button::button;
@@ -99,6 +102,32 @@ fn wait(name: &'static str, cx: &mut App) -> Task<()> {
     })
 }
 
+/// The name of the one that is used, which opens a menu of all.
+pub fn one_of(
+    id: &'static str,
+    what: &str,
+    now: &'static str,
+    all: Vec<&'static str>,
+    pick: impl Fn(&'static str, &mut App) + 'static,
+) -> AnyElement {
+    let pick = Rc::new(pick);
+    Button::new(id)
+        .ghost()
+        .small()
+        .label(now)
+        .accessibility_label(format!("{what}: {now}"))
+        .debug_selector(move || id.into())
+        .child(Icon::new(IconName::ChevronDown).xsmall())
+        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+            all.iter().fold(menu, |menu, &name| {
+                let pick = pick.clone();
+                let item = PopupMenuItem::new(name).checked(name == now);
+                menu.item(item.on_click(move |_, _, cx| pick(name, cx)))
+            })
+        })
+        .into_any_element()
+}
+
 /// Opens and closes [`steps`].
 pub fn press(place: &str, name: &'static str, open: bool, turn: impl Fn(&mut App) + 'static, cx: &App) -> Button {
     let (label, said) = match open {
@@ -146,12 +175,16 @@ pub fn steps(found: &Assistant, cx: &App) -> Option<impl IntoElement + use<>> {
 pub fn how_to(found: &Assistant, cx: &App) -> Option<Button> {
     let page = found.step.as_ref()?.page?;
     let name = found.name;
+    let (label, of) = match name {
+        LOCAL => ("How to install OpenCode", "OpenCode"),
+        _ => ("How to install", name),
+    };
     let link = Button::new(SharedString::from(format!("assistant-page-{name}")))
         .ghost()
         .xsmall()
         .icon(Icon::new(IconName::ExternalLink))
-        .child(caption("How to install", cx))
-        .accessibility_label(format!("How to install {name}, in the browser"))
+        .child(caption(label, cx))
+        .accessibility_label(format!("How to install {of}, in the browser"))
         .debug_selector(move || format!("assistant-page-{name}"))
         .on_click(move |_, _, cx| cx.open_url(page));
     Some(link)

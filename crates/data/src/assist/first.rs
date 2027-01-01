@@ -1,7 +1,9 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::agent::{Held, Message, Power, Quote};
+use super::secret;
+use crate::agent::local::NAME as LOCAL;
+use crate::agent::{Message, Quote};
 use crate::cause::{Answer, Cause, Evidence, Outcome, Source, Try};
 
 const CAUSES: usize = 5;
@@ -14,15 +16,13 @@ sysman, a system monitor for Linux, passes this on for its user and shows the us
 the problem and say it in plain words, for somebody who is not an expert.
 
 How it works here:
-- Look around as you need. Do not change anything yourself. You can't reach system services.
-- When a change would help, ask to run one complete command, or to change a file, and put all of it in the request. \
-sysman shows it to the user. You are always told no at once, because sysman does it and not you. If the user allows \
-it, you get the result in the next message. So after a no, stop and wait, and do not try it another way.
-- Ask one thing at a time. More than five open questions, or the same one twice, are refused without being shown.
-- Commands start in an empty folder: use full paths. Commands that use files you wrote are not run.
-- When something needs administrator rights, ask for one plain command that starts with sudo and shows by itself all \
-that it does. The user runs it in a terminal. Never put sudo in front of a script, a download or anything else that the \
-request does not show. Never ask for a password.";
+- Look around as you need: read files and logs, and run commands that only show something. `sysmanctl` answers from what \
+sysman has recorded; `sysmanctl --help` says what it knows.
+- Say what you want to change and why before you ask for it, and change only what helps with the question. sysman shows \
+the user each change, for a yes or a no. After a no, go on without it or explain, and do not try it another way.
+- For administrator rights, run one plain command with pkexec, and say why first. The desktop then asks the user for the \
+password. Never ask for a password yourself. sudo does not work here, since there is no terminal. If pkexec can't ask \
+either, give the user the command to run in a terminal.";
 
 /// The first message as it would be sent, without passwords, for the user to read and change.
 pub fn first_message(question: &str, answer: &Answer) -> String {
@@ -152,49 +152,59 @@ pub struct Shared {
 
 /// Who gets what is sent, in the middle of a sentence.
 pub(super) fn reader(name: &str, maker: Option<&str>) -> String {
+    if name == LOCAL {
+        return "nobody, it stays on this computer".to_owned();
+    }
     maker.map_or_else(|| format!("the model that you have set up in {name}"), str::to_owned)
 }
 
-pub(super) fn shared(name: &str, maker: Option<&str>, held: &Held) -> Vec<Shared> {
-    let who = maker.map_or_else(
-        || format!("The company whose model you have set up in {name}, through your own account there."),
-        |maker| format!("{maker}, the company behind {name}, through your own account there."),
-    );
-    let before = format!(
-        "What you allowed {name} before does not count here, and its hooks and extensions are left out. Two things stay \
-         as they are: what an administrator of this computer set, and a program that you set up to sign {name} in, which \
-         runs without asking."
-    );
+/// What is known against it, to be said before something is sent to it.
+fn caution(name: &str) -> &'static str {
+    match name {
+        "Antigravity" => " Some versions of Antigravity have changed files without asking first.",
+        LOCAL => " Commands that it runs, such as ping or curl, can still reach the internet.",
+        _ => "",
+    }
+}
+
+pub(super) fn shared(name: &str, maker: Option<&str>) -> Vec<Shared> {
+    let covered = secret::covered(name);
+    let caution = caution(name);
+    let who = match maker {
+        _ if name == LOCAL => {
+            "Nobody. The model runs on this computer, and OpenCode passes your messages only to it.".to_owned()
+        }
+        Some(maker) => format!("{maker}, the company behind {name}, through your own account there."),
+        None => format!("The company whose model you have set up in {name}, through your own account there."),
+    };
+    let (name, first) = if name == LOCAL {
+        ("the model", "The model")
+    } else {
+        (name, name)
+    };
+    let asks = if covered {
+        format!(
+            "{first} can look around by itself. Before it changes something or opens a file with keys or passwords, it \
+             asks you.{caution}"
+        )
+    } else {
+        format!(
+            "{first} can look around by itself, also in files with keys or passwords. Before it changes something, it asks \
+             you.{caution}"
+        )
+    };
     let say = |title, text| Shared { title, text };
     vec![
         say("Who gets it", who),
         say(
             "What is sent",
             format!(
-                "The message below, what {name} reads on this computer while it looks, such as log lines and \
-                 settings, and what a command prints that you allow. These can contain private things: names, \
-                 addresses, or a password that is written in a file. sysman takes passwords out of what it sends \
-                 itself, as far as it can tell them, but not out of what {name} reads."
+                "The message below and what {name} reads on this computer, such as log lines and settings. These can \
+                 contain private things. sysman takes passwords out of what it sends itself, as far as it can tell them, \
+                 but not out of what {name} reads."
             ),
         ),
-        say(
-            "Your password",
-            "Never asked for here. If a step needs it, you type it in a terminal.".into(),
-        ),
-        say(
-            "What it can change",
-            if held.stops(Power::WriteFiles) {
-                format!(
-                    "What {name} asks to change is shown to you first, and sysman only does it if you allow it. By \
-                     itself {name} can only write in its own folders. {before}"
-                )
-            } else {
-                format!(
-                    "{name} is told to ask you before it changes anything, and sysman then does it if you allow it. \
-                     This version of Linux can't make sure that {name} asks. {before}"
-                )
-            },
-        ),
+        say("What it can do", asks),
     ]
 }
 
@@ -204,25 +214,13 @@ mod tests {
     use crate::cause::{Problem, Sure, Thing};
 
     #[test]
-    fn the_agent_is_not_told_to_put_sudo_in_front_of_what_the_user_cannot_read() {
-        let about = RULES.lines().find(|line| line.contains("sudo")).unwrap();
-        assert!(about.contains("shows by itself all that it does"));
-        assert!(about.contains("Never put sudo in front of a script, a download"));
-    }
-
-    #[test]
-    fn what_is_sent_and_what_can_be_changed_is_said_as_it_is_on_this_kernel() {
-        for abi in [8, 9] {
-            let said = shared("Claude", Some("Anthropic"), &Held::under(abi));
-            assert!(
-                said[1].text.contains("what a command prints that you allow"),
-                "{said:?}"
-            );
-            let sure = !said[3].text.contains("can't make sure");
-            assert_eq!(sure, abi == 9, "an older kernel lets it write anywhere");
-            assert!(
-                said[3].text.contains("sign Claude in, which runs without asking"),
-                "{said:?}"
+    fn a_file_with_keys_is_only_said_to_be_asked_for_where_it_is() {
+        for name in ["Claude", "Codex", "Gemini", "Antigravity", "OpenCode", "goose", LOCAL] {
+            let said = &shared(name, None)[2].text;
+            assert_eq!(
+                said.contains("also in files with keys"),
+                !secret::covered(name),
+                "{said}"
             );
         }
     }

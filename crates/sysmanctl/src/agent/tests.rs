@@ -34,7 +34,7 @@ impl Made {
             name,
             program: path,
             version: None,
-            hosting: Err(Missing::Hold),
+            hosting: Err(Missing::Node),
         }
     }
 

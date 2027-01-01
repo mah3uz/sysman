@@ -151,10 +151,6 @@ fn options(which: Which, wanted: Size<Pixels>, least: Size<Pixels>, cx: &App) ->
 }
 
 fn raise(which: Which, token: Option<&str>, cx: &mut App) {
-    // the window may come up under a pointer that is about to click
-    if let Some(help) = help(which, cx) {
-        help.update(cx, |help, cx| help.seen_anew(cx));
-    }
     if let Some(handle) = handle(which, cx) {
         handle
             .update(cx, |_, window, cx| raise::raise(token, which.app_id(), window, cx))

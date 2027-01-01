@@ -7,7 +7,6 @@ mod changed;
 mod connect;
 mod earlier;
 mod files;
-mod guard;
 mod history;
 mod kept;
 mod offer;
@@ -105,15 +104,11 @@ enum Fold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Open {
     Item(u64),
-    Card(u64),
     /// The rest of the first message.
     Also,
-    Limits,
     Which,
     /// The assistant's last words.
     Said,
-    /// The files that it wrote for itself.
-    Own,
 }
 
 struct Next {
@@ -213,7 +208,6 @@ pub struct Help {
     explains: bool,
     connecting: Connecting,
     ready: Option<cards::Ready>,
-    guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
     watches_focus: bool,
     /// The field takes the keys with the next drawing, when it is there.
@@ -309,7 +303,6 @@ impl Help {
             assistants,
             explains: false,
             ready: None,
-            guard: Rc::default(),
             pending: None,
             watches_focus: false,
             wants_keys: false,
@@ -350,12 +343,6 @@ impl Help {
         self.history.update(cx, |history, cx| history.lower(cx))
     }
 
-    /// A yes waits again: the window came up by itself, maybe under a pointer that was about to click.
-    pub fn seen_anew(&mut self, cx: &mut Context<Self>) {
-        self.guard.borrow_mut().restart();
-        cx.notify();
-    }
-
     pub fn started(&self, cx: &App) -> bool {
         !self.assistant.read(cx).talk.asked.is_empty()
     }
@@ -390,8 +377,6 @@ impl Help {
         let before = std::mem::replace(&mut self.seen, now);
         if now.turn != before.turn {
             self.page = Page::new();
-            // a card that comes back into sight waits as a new one does
-            *self.guard.borrow_mut() = guard::Guard::default();
             (self.at_end, self.news) = (!looks, looks);
             (self.pending, self.bring) = (None, None);
             self.open.clear();

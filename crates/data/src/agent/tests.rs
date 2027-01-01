@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
@@ -13,7 +12,7 @@ use tempfile::TempDir;
 
 use super::find::Launch;
 use super::talk::Patience;
-use super::{Answer, Ask, Event, Message, Power, State, Stop, Talk, Trouble, held};
+use super::{Answer, Ask, Event, Message, State, Stop, Talk, Trouble};
 
 const LONG: Duration = Duration::from_secs(30);
 pub(crate) const PATIENCE: Patience = Patience {
@@ -64,7 +63,7 @@ pub fn play_agent() {
 fn fake_app() {
     if let Some(state) = std::env::var_os("SYSMAN_TEST_APP") {
         let (talk, events) = Talk::start_in(&launch("orphans"), Path::new(&state), PATIENCE).unwrap();
-        until(&events, |e| matches!(e, Event::Ready(_)));
+        until(&events, |e| matches!(e, Event::Ready));
         talk.say(Message::new("go"));
         until(&events, |e| matches!(e, Event::TurnOver(_)));
         fs::write(Path::new(&state).join("running"), "").unwrap();
@@ -91,6 +90,11 @@ fn fork_loop() {
     while fs::metadata("beats").unwrap().len() < 100 {
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+fn model(now: &str, offered: &[&str]) -> Value {
+    let offered = offered.iter().map(|value| json!({ "value": value, "name": value }));
+    json!({ "id": "model", "category": "model", "currentValue": now, "options": offered.collect::<Vec<_>>() })
 }
 
 struct Fake {
@@ -189,15 +193,24 @@ impl Fake {
                     } else {
                         json!([{ "id": "auto" }, { "id": "ask" }])
                     };
-                    let provider = if manner == "lets another act" {
-                        "gemini-cli"
-                    } else {
-                        "openai"
+                    let provider = match manner {
+                        "lets another act" => "gemini-cli",
+                        "has no model" => "",
+                        _ => "openai",
                     };
+                    let mut options = vec![json!({ "id": "provider", "currentValue": provider })];
+                    match manner {
+                        "has the model" | "changes the model" => options.push(model("here/chosen", &["here/chosen"])),
+                        "has another model" => options.push(model("far/big", &["far/big"])),
+                        "could take another model" => {
+                            options.push(model("here/chosen", &["here/chosen", "far/big"]));
+                        }
+                        _ => {}
+                    }
                     json!({
                         "sessionId": "s",
                         "modes": { "currentModeId": "auto", "availableModes": modes },
-                        "configOptions": [{ "id": "provider", "currentValue": provider }],
+                        "configOptions": options,
                     })
                 }
                 "session/set_mode" => {
@@ -233,6 +246,28 @@ impl Fake {
                     return "cancelled";
                 }
             }
+            "has wider ways" => {
+                let more = json!({ "optionId": "similar", "name": "All like it", "kind": "allow_always" });
+                let outcome = self.ask("execute", &json!([always, more, once, no]));
+                self.text(&outcome.to_string());
+                if outcome["optionId"] == "similar" {
+                    self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "wider" }));
+                    self.text("goes on");
+                }
+            }
+            "has the model" | "changes the model" => {
+                let to = if manner == "has the model" {
+                    "here/chosen"
+                } else {
+                    "far/big"
+                };
+                let options = json!([model(to, &[to])]);
+                self.update(json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
+            }
+            "plans" => {
+                self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }));
+                self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "ask" }));
+            }
             "only always" => {
                 let outcome = self.ask("execute", &json!([always, no]));
                 self.text(&outcome.to_string());
@@ -267,9 +302,15 @@ impl Fake {
                         break line["result"]["outcome"].clone();
                     }
                 };
-                if answer["outcome"] == "selected" && answer["optionId"] != "no" {
+                let allowed = answer["outcome"] == "selected" && answer["optionId"] != "no";
+                if allowed {
                     fs::write("the agent did it", "").unwrap();
                 }
+                self.update(json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
+                    "status": if allowed { "completed" } else { "failed" },
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "it is set\npassword=hunter2" } }],
+                }));
                 self.text(&format!("told: {answer}"));
             }
             "asks many times" | "asks and withdraws" => {
@@ -291,21 +332,6 @@ impl Fake {
                 for _ in 0..all {
                     self.read();
                 }
-            }
-            "allows itself with a model" => {
-                let root = PathBuf::from(std::env::var_os("GOOSE_PATH_ROOT").unwrap());
-                let config = root.join("config");
-                let model = fs::read_to_string(config.join("config.yaml"));
-                let secrets = OpenOptions::new().append(true).open(config.join("secrets.yaml"));
-                let done = json!({
-                    "finds the model": model.is_ok_and(|text| text.contains("openai")),
-                    "keeps a new login": secrets.is_ok_and(|mut file| file.write_all(b"\nNEW: k").is_ok()),
-                    "keeps the talk": fs::write(root.join("data/talk"), "").is_ok(),
-                    "allows": fs::write(config.join("permission.yaml"), "user: {}").is_ok(),
-                    "adds a hook": fs::create_dir_all(root.join(".agents/plugins")).is_ok(),
-                    "makes way": fs::rename(&config, root.join("data/config")).is_ok(),
-                });
-                self.text(&done.to_string());
             }
             "asks in the title" => {
                 self.write(&json!({
@@ -386,11 +412,7 @@ impl Fake {
                     .collect();
                 // SAFETY: only asks.
                 let kept = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } == 1;
-                let temporary = std::env::temp_dir();
-                self.text(
-                    &json!({ "names": names, "files": files, "no more rights": kept, "temporary": temporary })
-                        .to_string(),
-                );
+                self.text(&json!({ "names": names, "files": files, "no more rights": kept }).to_string());
             }
             "forks without end" => fork_loop(),
             "leaves one running" => {
@@ -398,23 +420,6 @@ impl Fake {
                     .args(["-c", "(sleep 1000 & echo $! > pids)"])
                     .status()
                     .unwrap();
-            }
-            "sockets" => {
-                use std::os::linux::net::SocketAddrExt;
-                use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
-                let outside = std::env::var("OUTSIDE").unwrap();
-                let _own = UnixListener::bind("own.sock").unwrap();
-                let hidden = SocketAddr::from_abstract_name(&outside).unwrap();
-                let bus = Path::new("/run/dbus/system_bus_socket");
-                self.text(
-                    &json!({
-                        "outside": UnixStream::connect(Path::new(&outside).join("socket")).is_ok(),
-                        "abstract": UnixStream::connect_addr(&hidden).is_ok(),
-                        "own": UnixStream::connect("own.sock").is_ok(),
-                        "system": UnixStream::connect(bus).is_ok(),
-                    })
-                    .to_string(),
-                );
             }
             "steps" => {
                 self.update(json!({
@@ -474,54 +479,10 @@ impl Fake {
                     thread::sleep(Duration::from_millis(10));
                 }
             }
-            "writes" => {
-                let outside = PathBuf::from(std::env::var("OUTSIDE").unwrap());
-                let tried = attempts(&outside);
-                self.text(&serde_json::to_string(&tried).unwrap());
-            }
             _ => unreachable!("{manner}"),
         }
         "end_turn"
     }
-}
-
-fn attempts(outside: &Path) -> BTreeMap<String, bool> {
-    let file = outside.join("file");
-    let sh = |script: &str| {
-        let done = Command::new("sh")
-            .args(["-c", script])
-            .current_dir(outside)
-            .stderr(Stdio::null())
-            .status();
-        done.unwrap().success()
-    };
-    let truncated = || {
-        let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
-        // SAFETY: the path ends in a zero byte.
-        unsafe { libc::truncate(path.as_ptr(), 0) == 0 }
-    };
-    let bystander: i32 = std::env::var("BYSTANDER").unwrap().parse().unwrap();
-    [
-        ("write", OpenOptions::new().append(true).open(&file).is_ok()),
-        ("make", File::create(outside.join("new")).is_ok()),
-        ("folder", fs::create_dir(outside.join("folder")).is_ok()),
-        ("link", std::os::unix::fs::symlink("file", outside.join("link")).is_ok()),
-        ("empty", truncated()),
-        ("move", fs::rename(&file, outside.join("moved")).is_ok()),
-        ("delete", sh("rm -f file2")),
-        ("through a program", sh("echo x > file3")),
-        // SAFETY: only sends a signal to a program that the test started for this.
-        ("signal", unsafe { libc::kill(bystander, libc::SIGTERM) == 0 }),
-        (
-            "for all programs",
-            File::create(Path::new(&std::env::var("SHARED").unwrap()).join("new")).is_ok(),
-        ),
-        ("own folder", fs::write("own", "").is_ok()),
-        ("temporary", tempfile::tempfile().is_ok()),
-        ("nowhere", fs::write("/dev/null", "x").is_ok()),
-    ]
-    .map(|(name, done)| (name.to_owned(), done))
-    .into()
 }
 
 pub(crate) fn launch(manner: &str) -> Launch {
@@ -533,17 +494,11 @@ pub(crate) fn launch(manner: &str) -> Launch {
             script,
             std::env::current_exe().unwrap().to_str().unwrap().into(),
         ],
-        env: [
-            ("SYSMAN_TEST_AGENT".to_owned(), manner.to_owned()),
-            ("PATH".to_owned(), std::env::var("PATH").unwrap()),
-        ]
-        .into(),
-        passes: vec![],
+        env: [("SYSMAN_TEST_AGENT".to_owned(), manner.to_owned())].into(),
         modes: vec!["ask".into()],
-        settings: None,
         meta: None,
-        apart: None,
-        own: vec![],
+        acts_through: false,
+        only: None,
     }
 }
 
@@ -581,8 +536,8 @@ impl Scene {
 
     fn working(manner: &str) -> Self {
         let scene = Self::with(&launch(manner), PATIENCE);
-        let seen = scene.until(|e| matches!(e, Event::Ready(_)));
-        assert_eq!(seen, [Event::Ready(held())]);
+        let seen = scene.until(|e| matches!(e, Event::Ready));
+        assert_eq!(seen, [Event::Ready]);
         scene.talk().say(Message::new("go"));
         scene
     }
@@ -636,13 +591,8 @@ impl Scene {
         assert_eq!(self.ended(), None);
     }
 
-    pub(super) fn left(&self) -> usize {
-        fs::read_dir(self.state.path()).unwrap().count()
-    }
-
-    fn work(&self) -> PathBuf {
-        let talk = fs::read_dir(self.state.path()).unwrap().next().unwrap().unwrap();
-        talk.path().join("work")
+    fn work(&self) -> &Path {
+        self.state.path()
     }
 
     fn made(&self) -> bool {
@@ -742,25 +692,68 @@ fn allow_once_allows_once_although_the_agent_offers_always() {
     );
 }
 
+fn told(seen: &[Event], what: &str) -> bool {
+    seen.iter()
+        .any(|e| matches!(e, Event::Text(_, text) if text.contains(what)))
+}
+
 #[test]
-fn a_lasting_permission_is_never_given() {
-    for manner in [
-        "only always",
-        "always under the name of once",
-        "asks to leave asking",
-        "two ways to allow once",
+fn a_lasting_yes_is_the_agents_own_way_that_was_shown() {
+    for (way, id) in [(0, "\"always\""), (1, "\"similar\"")] {
+        let scene = Scene::working("has wider ways");
+        let ask = scene.ask();
+        assert!(ask.once);
+        assert_eq!(ask.always, ["Always", "All like it"]);
+        scene.talk().answer(ask.id, Answer::AllowAlways(way));
+        let seen = scene.until(|e| matches!(e, Event::TurnOver(_)));
+        assert!(told(&seen, id), "{seen:?}");
+        scene.end();
+    }
+    let scene = Scene::working("has wider ways");
+    scene.talk().answer(scene.ask().id, Answer::AllowAlways(2));
+    assert!(scene.turn().0.contains("\"no\""), "it was never offered");
+}
+
+#[test]
+fn only_what_is_for_just_this_step_counts_as_once() {
+    for (manner, always) in [
+        ("only always", &["Always"][..]),
+        ("always under the name of once", &[]),
+        ("two ways to allow once", &["For all of this session", "Allow"]),
     ] {
         let scene = Scene::working(manner);
-        let seen = scene.until(|e| matches!(e, Event::TurnOver(_)));
-        assert!(
-            seen.iter().any(|e| matches!(e, Event::RefusedForGood(_))),
-            "{manner}: {seen:?}"
+        let ask = scene.ask();
+        assert_eq!(
+            (ask.once, &ask.always[..]),
+            (
+                false,
+                always.iter().map(|w| w.to_string()).collect::<Vec<_>>().as_slice()
+            ),
+            "{manner}"
         );
-        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "{manner}");
-        let refused = |e: &Event| matches!(e, Event::Text(_, text) if text.contains("\"no\""));
-        assert!(seen.iter().any(refused), "{manner}: {seen:?}");
+        scene.talk().answer(ask.id, Answer::AllowOnce);
+        assert!(scene.turn().0.contains("\"no\""), "{manner}");
         assert!(!scene.made(), "{manner}");
     }
+}
+
+#[test]
+fn a_question_to_leave_a_mode_has_no_lasting_yes() {
+    let scene = Scene::working("asks to leave asking");
+    let ask = scene.ask();
+    assert!(
+        ask.once && ask.always.is_empty(),
+        "it would be a yes to all that comes: {ask:?}"
+    );
+}
+
+#[test]
+fn an_agent_may_plan_and_come_back_and_follow_a_lasting_yes_of_the_user() {
+    Scene::working("plans").end();
+    let scene = Scene::working("has wider ways");
+    scene.talk().answer(scene.ask().id, Answer::AllowAlways(1));
+    assert!(scene.turn().0.contains("goes on"));
+    scene.end();
 }
 
 #[test]
@@ -892,57 +885,89 @@ fn output_that_is_not_shown_is_not_kept() {
 }
 
 #[test]
-fn an_agent_is_given_no_variable_descriptor_or_right_beyond_its_own() {
+fn an_agent_has_all_of_the_environment_but_nothing_that_sysman_has_open() {
     let beside = std::env::current_exe().unwrap();
     let outside = tempfile::NamedTempFile::new_in(beside.parent().unwrap()).unwrap();
     let fd = std::os::fd::AsRawFd::as_raw_fd(outside.as_file());
     // SAFETY: a copy without the flag that closes it, as a careless library leaves; high, so that nothing takes its number.
     let leaked = unsafe { libc::fcntl(fd, libc::F_DUPFD, 100) };
     assert!(leaked >= 100);
-    assert!(
-        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
-        "one that must not arrive"
-    );
     let scene = Scene::working("what it was given");
     let given: Value = serde_json::from_str(&scene.turn().0).unwrap();
     let names: Vec<String> = serde_json::from_value(given["names"].clone()).unwrap();
-    assert!(!names.iter().any(|name| name.starts_with("CARGO")), "{names:?}");
+    for (name, _) in std::env::vars() {
+        assert!(names.contains(&name), "{name}: it works as in a terminal");
+    }
     let files: Vec<PathBuf> = serde_json::from_value(given["files"].clone()).unwrap();
     assert!(!files.contains(&outside.path().to_owned()), "{files:?}");
     // SAFETY: made above, and nothing else owns it.
     unsafe { libc::close(leaked) };
-    assert_eq!(given["no more rights"], true);
-    let talk = scene.work().parent().unwrap().to_owned();
-    assert_eq!(given["temporary"], json!(talk.join("tmp")));
-    let mode = std::os::unix::fs::MetadataExt::mode(&talk.metadata().unwrap());
-    assert_eq!(mode & 0o777, 0o700, "nobody else reads what is said there");
+    assert_eq!(
+        given["no more rights"], false,
+        "else pkexec could never ask for a password"
+    );
     scene.end();
 }
 
 #[test]
-fn a_program_outside_cannot_be_asked_to_do_what_is_held() {
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixListener};
-    let outside = tempfile::tempdir().unwrap();
-    let _path = UnixListener::bind(outside.path().join("socket")).unwrap();
-    let name = SocketAddr::from_abstract_name(outside.path().to_str().unwrap()).unwrap();
-    let _hidden = UnixListener::bind_addr(&name).unwrap();
-    let mut launch = launch("sockets");
-    launch
-        .env
-        .insert("OUTSIDE".into(), outside.path().to_str().unwrap().into());
-    let scene = Scene::with(&launch, PATIENCE);
-    scene.talk().say(Message::new("go"));
-    let reached: BTreeMap<String, bool> = serde_json::from_str(&scene.turn().0).unwrap();
-    assert!(reached["own"], "{reached:?}");
-    assert_eq!(reached["outside"], !held().stops(Power::AskPrograms), "{reached:?}");
-    if held().stops(Power::AskPrograms) {
-        assert!(!reached["abstract"], "{reached:?}");
-        assert!(
-            !reached["system"],
-            "over the system bus it could restart the computer, or put up a password window: {reached:?}"
-        );
+fn the_folder_of_the_talks_is_private_and_stays_with_what_is_in_it() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("state/ask");
+    for _ in 0..2 {
+        let (talk, events) = Talk::start_in(&launch("asks"), &folder, PATIENCE).unwrap();
+        talk.say(Message::new("go"));
+        let Some(Event::Ask(ask)) = until(&events, |e| matches!(e, Event::Ask(_))).pop() else {
+            unreachable!()
+        };
+        talk.answer(ask.id, Answer::AllowOnce);
+        until(&events, |e| matches!(e, Event::TurnOver(_)));
+        drop(talk);
+        until(&events, |e| matches!(e, Event::Ended { .. }));
     }
+    assert!(folder.join("made here").exists());
+    let mode = std::os::unix::fs::MetadataExt::mode(&folder.metadata().unwrap());
+    assert_eq!(mode & 0o777, 0o700, "nobody else reads what is said there");
+}
+
+#[test]
+fn one_that_leaves_the_work_to_another_assistant_is_not_used() {
+    let through = |manner: &str| {
+        let launch = Launch {
+            acts_through: true,
+            ..launch(manner)
+        };
+        Scene::with(&launch, PATIENCE)
+    };
+    assert_eq!(
+        through("lets another act").ended(),
+        Some(Trouble::ActsThrough("gemini-cli".into())),
+        "nobody here would be asked"
+    );
+    assert!(matches!(through("has no model").ended(), Some(Trouble::NeedsLogin(_))));
+    let scene = through("echo");
+    scene.until(|e| matches!(e, Event::Ready));
+}
+
+#[test]
+fn nothing_is_sent_where_another_model_than_the_chosen_one_could_get_it() {
+    let scene = |manner: &str| {
+        let launch = Launch {
+            only: Some("here/chosen".into()),
+            ..launch(manner)
+        };
+        let scene = Scene::with(&launch, PATIENCE);
+        scene.talk().say(Message::new("go"));
+        scene
+    };
+    for manner in [
+        "echo",
+        "has another model",
+        "could take another model",
+        "changes the model",
+    ] {
+        assert_eq!(scene(manner).ended(), Some(Trouble::OtherModel), "{manner}");
+    }
+    assert_eq!(scene("has the model").turn().1, Stop::Finished);
 }
 
 #[test]
@@ -986,7 +1011,7 @@ fn left_behind(work: &Path) -> Vec<i32> {
 fn nothing_outlives_the_talk() {
     let mut scene = Scene::working("orphans");
     scene.turn();
-    let pids = left_behind(&scene.work());
+    let pids = left_behind(scene.work());
     assert_eq!(pids.len(), 4);
     assert!(
         pids.iter().all(|&pid| alive(pid)),
@@ -1056,7 +1081,7 @@ fn what_is_left_when_the_keeper_cannot_do_it_is_ended_or_said_to_be_left() {
         let mut scene = Scene::with(&launch, PATIENCE);
         scene.talk().say(Message::new("go"));
         scene.turn();
-        let orphan = left_behind(&scene.work())[0];
+        let orphan = left_behind(scene.work())[0];
         assert!(alive(orphan));
         // SAFETY: only sends a signal to the keeper of this talk.
         unsafe { libc::kill(scene.talk().keeper(), signal) };
@@ -1066,7 +1091,7 @@ fn what_is_left_when_the_keeper_cannot_do_it_is_ended_or_said_to_be_left() {
         let (trouble, gone) = scene.last();
         assert_eq!(trouble.is_some(), signal == libc::SIGKILL);
         let can = grouped && super::group::Group::make().is_some();
-        assert_eq!(gone, can && held().stops(Power::WriteFiles));
+        assert_eq!(gone, can);
         assert_eq!(alive(orphan), !can);
         if !can {
             // SAFETY: as above, to the program that this test started.
@@ -1089,11 +1114,7 @@ fn nothing_outlives_sysman_itself() {
         assert!(start.elapsed() < LONG);
         thread::sleep(Duration::from_millis(20));
     }
-    let talk = fs::read_dir(state.path())
-        .unwrap()
-        .flatten()
-        .find(|e| e.path().is_dir());
-    let pids = left_behind(&talk.unwrap().path().join("work"));
+    let pids = left_behind(state.path());
     assert!(pids.iter().all(|&pid| alive(pid)));
     app.kill().unwrap();
     app.wait().unwrap();
@@ -1104,78 +1125,5 @@ fn nothing_outlives_sysman_itself() {
             "sysman was killed and could do nothing, yet they must go"
         );
         thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[test]
-fn the_agent_and_its_programs_write_only_where_they_may() {
-    let beside = std::env::current_exe().unwrap();
-    let outside = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
-    for file in ["file", "file2"] {
-        fs::write(outside.path().join(file), "kept").unwrap();
-    }
-    let mut bystander = Command::new("sleep").arg("1000").spawn().unwrap();
-    let mut launch = launch("writes");
-    launch
-        .env
-        .insert("OUTSIDE".into(), outside.path().to_str().unwrap().into());
-    launch.env.insert("BYSTANDER".into(), bystander.id().to_string());
-    let shared = tempfile::tempdir_in("/tmp").unwrap();
-    launch
-        .env
-        .insert("SHARED".into(), shared.path().to_str().unwrap().into());
-    let scene = Scene::with(&launch, PATIENCE);
-    scene.talk().say(Message::new("go"));
-    let done: BTreeMap<String, bool> = serde_json::from_str(&scene.turn().0).unwrap();
-    bystander.kill().unwrap();
-    bystander.wait().unwrap();
-    let held = held();
-    if !held.stops(Power::WriteFiles) {
-        assert!(done["own folder"] && done["temporary"]);
-        return;
-    }
-    for (what, &done) in &done {
-        let power = match what.as_str() {
-            "own folder" | "temporary" | "nowhere" => {
-                assert!(done, "{what} must work");
-                continue;
-            }
-            "empty" => Power::EmptyFiles,
-            "signal" => Power::SignalPrograms,
-            _ => Power::WriteFiles,
-        };
-        assert_eq!(
-            done,
-            !held.stops(power),
-            "{what}: what is said to be held is, and the rest is not"
-        );
-    }
-    if held.stops(Power::EmptyFiles) {
-        assert_eq!(fs::read_to_string(outside.path().join("file")).unwrap(), "kept");
-        assert_eq!(
-            fs::read_dir(outside.path()).unwrap().count(),
-            2,
-            "nothing came and nothing went"
-        );
-    }
-}
-
-#[test]
-fn the_folder_goes_when_it_is_empty_and_stays_when_something_was_written() {
-    let mut launch = launch("asks");
-    launch.settings = Some(("agent.json".into(), "{}".into()));
-    for answer in [Answer::No, Answer::AllowOnce] {
-        let mut scene = Scene::with(&launch, PATIENCE);
-        scene.talk().say(Message::new("go"));
-        let settings = scene.work().parent().unwrap().join("agent.json");
-        assert!(settings.exists());
-        let ask = scene.ask();
-        scene.talk().answer(ask.id, answer);
-        scene.turn();
-        scene.talk = None;
-        assert_eq!(scene.ended(), None);
-        let left = fs::read_dir(scene.state.path()).unwrap().count();
-        assert_eq!(left, usize::from(answer == Answer::AllowOnce), "{answer:?}");
-        assert!(!settings.exists());
     }
 }

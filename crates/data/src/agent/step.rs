@@ -5,6 +5,8 @@ use super::message::{plain, revealed};
 pub(crate) const OUTPUT_BYTES: usize = 64 * 1024;
 /// Longer input is shown without line breaks, which could make it many times as long.
 const PRETTY_BYTES: usize = 64 * 1024;
+/// goose says of none of its tools that it only looks. Those of others have the name of the extension before theirs.
+const GOOSE_LOOKS: &[&str] = &["tree", "read_image", "analyze"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -36,17 +38,23 @@ pub struct Change {
     pub after: String,
 }
 
-/// What a step was given, as it came. This is what may be carried out; a [`Step`] is what may be read.
+/// What a step was given, as it came. This is what is judged; a [`Step`] is what may be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Given {
     /// As JSON.
     pub input: Option<String>,
     pub changes: Vec<Change>,
+    pub files: Vec<String>,
+    /// The name that the agent's program has for the tool.
+    pub tool: Option<String>,
 }
 
 impl Given {
     fn bytes(&self) -> usize {
-        self.input.as_ref().map_or(0, String::len) + self.changes.iter().map(Change::bytes).sum::<usize>()
+        let files = self.files.iter().map(|file| size_of::<String>() + file.len());
+        let maybe = [&self.input, &self.tool].map(|text| text.as_ref().map_or(0, String::len));
+        let changes = self.changes.iter().map(Change::bytes);
+        maybe.into_iter().chain(changes).chain(files).sum()
     }
 }
 
@@ -65,8 +73,6 @@ pub struct Step {
     pub files: Vec<String>,
     /// All that the tool was given, unless every part of it is in the fields above.
     pub input: Option<String>,
-    /// It holds something that none of these fields can show.
-    pub unshown: bool,
     /// Cut at the front when it is long.
     pub output: String,
 }
@@ -122,7 +128,7 @@ enum Part {
 fn part(name: &str) -> Option<Part> {
     Some(match name {
         "command" | "cmd" => Part::Command,
-        "description" => Part::Note,
+        "description" | "command_description" => Part::Note,
         "file_path" | "filePath" | "path" => Part::File,
         "old_string" | "oldString" | "old_text" | "oldText" => Part::Before,
         "new_string" | "newString" | "new_text" | "newText" | "content" => Part::After,
@@ -130,17 +136,25 @@ fn part(name: &str) -> Option<Part> {
     })
 }
 
+/// How long it may take, and what is off: no reason to show all that it was given.
+fn is_usual(name: &str, value: &Value) -> bool {
+    value.is_null() || *value == false || name.starts_with("timeout") && value.is_number()
+}
+
 /// What a step was told to be so far. Only text that is shown is kept, never the whole message.
 #[derive(Default)]
 pub(crate) struct Fields {
     step: Step,
     given: Given,
+    /// As it came.
+    kind: Kind,
     changes_mode: bool,
+    only_looks: bool,
+    /// A page that a server wants the user to open, and not one that the agent reads.
+    for_the_user: bool,
     input: Option<String>,
     /// The input part by part, if all of it is of a known kind.
     parts: Option<Vec<(Part, String)>>,
-    unshown_files: bool,
-    unshown_content: bool,
     printed: String,
 }
 
@@ -151,9 +165,16 @@ impl Fields {
         if let Some(title) = text("title") {
             self.step.title = revealed(title);
         }
+        let named = |place: &str| update.pointer(place).and_then(Value::as_str);
+        let goose = named("/_meta/goose/toolCall/toolName");
+        let others = text("name").or_else(|| named("/_meta/claudeCode/toolName"));
+        if let Some(tool) = others.or(goose) {
+            self.given.tool = Some(tool.to_owned());
+            self.only_looks = others.is_none() && GOOSE_LOOKS.contains(&tool);
+        }
         if let Some(kind) = text("kind") {
             self.changes_mode = kind == "switch_mode";
-            self.step.kind = match kind {
+            self.kind = match kind {
                 "read" => Kind::Read,
                 "search" => Kind::Search,
                 "fetch" => Kind::Fetch,
@@ -170,14 +191,13 @@ impl Fields {
         }
         if let Some(places) = list("locations") {
             let paths = places.iter().filter_map(|l| l.get("path")?.as_str());
-            self.step.files = paths.map(revealed).collect();
-            self.unshown_files = self.step.files.len() < places.len();
+            self.given.files = paths.map(str::to_owned).collect();
+            self.step.files = self.given.files.iter().map(|file| revealed(file)).collect();
         }
         if let Some(content) = list("content") {
             self.given.changes = content.iter().filter_map(change).collect();
             self.step.changes = self.given.changes.iter().map(Change::revealed).collect();
             let said: Vec<_> = content.iter().filter_map(said).collect();
-            self.unshown_content = self.step.changes.len() + said.len() < content.len();
             self.step.output = plain(tail(&said.join("\n")));
         }
         if let Some(input) = update.get("rawInput").filter(|v| !v.is_null()) {
@@ -186,12 +206,18 @@ impl Fields {
         if let Some(output) = update.get("rawOutput").and_then(printed) {
             self.printed = plain(tail(output));
         }
+        self.step.kind = match self.kind {
+            Kind::Other if self.only_looks => Kind::Read,
+            Kind::Fetch if self.for_the_user => Kind::Other,
+            kind => kind,
+        };
     }
 
     fn take(&mut self, input: &Value) {
         let parts: Option<Vec<_>> = input.as_object().and_then(|given| {
             given
                 .iter()
+                .filter(|(name, value)| !is_usual(name, value))
                 .map(|(name, value)| {
                     let part = part(name)?;
                     let text = if part == Part::Command {
@@ -208,7 +234,9 @@ impl Fields {
             [one] => command(one),
             _ => None,
         };
-        self.step.note = given(&["description"]).first().and_then(|v| v.as_str()).map(revealed);
+        let notes = given(&["description", "command_description"]);
+        self.step.note = notes.iter().find_map(|note| note.as_str()).map(revealed);
+        self.for_the_user = input.get("serverName").is_some();
         let text = input.to_string();
         self.input = Some(if text.len() > PRETTY_BYTES {
             revealed(&text)
@@ -224,7 +252,7 @@ impl Fields {
         let Some(parts) = &self.parts else {
             return false;
         };
-        let commands = parts.iter().filter(|(part, _)| *part == Part::Command).count();
+        let one = |wanted: Part| parts.iter().filter(|(part, _)| *part == wanted).count() <= 1;
         let mut edits = parts
             .iter()
             .filter(|(part, _)| !matches!(part, Part::Command | Part::Note))
@@ -235,7 +263,8 @@ impl Fields {
             Part::After => change.after == text,
             Part::Command | Part::Note => true,
         };
-        commands <= 1
+        one(Part::Command)
+            && one(Part::Note)
             && (edits.peek().is_none()
                 || self
                     .step
@@ -272,7 +301,6 @@ impl Fields {
         let mut step = Step {
             id: id.to_owned(),
             input: self.input.clone().filter(|_| !self.told()),
-            unshown: self.unshown_files || self.unshown_content,
             ..self.step.clone()
         };
         if step.output.is_empty() {
@@ -310,16 +338,19 @@ fn tail(text: &str) -> &str {
 }
 
 fn command(given: &Value) -> Option<String> {
-    let text = match given {
-        Value::String(text) => text.clone(),
-        Value::Array(words) => words
-            .iter()
-            .map(|w| w.as_str().map(quoted))
-            .collect::<Option<Vec<_>>>()?
-            .join(" "),
-        _ => return None,
-    };
-    Some(revealed(&text))
+    raw_command(given).map(|text| revealed(&text))
+}
+
+/// As it came, with what can't be seen in it.
+pub(crate) fn raw_command(given: &Value) -> Option<String> {
+    match given {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(words) => {
+            let words: Option<Vec<_>> = words.iter().map(|w| w.as_str().map(quoted)).collect();
+            Some(words?.join(" "))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn quoted(word: &str) -> String {
@@ -402,12 +433,75 @@ mod tests {
     }
 
     #[test]
-    fn what_cannot_be_shown_is_said() {
-        let content = json!([{ "type": "diff", "path": "/a" }]);
-        assert!(step(&json!({ "content": content })).unshown);
-        assert!(step(&json!({ "locations": [{ "line": 1 }] })).unshown);
-        let text = json!([{ "type": "content", "content": { "type": "text", "text": "x" } }]);
-        assert!(!step(&json!({ "content": text, "locations": [{ "path": "/a" }] })).unshown);
+    fn what_says_nothing_does_not_bring_up_all_that_was_given() {
+        let input = |more: Value| step(&json!({ "rawInput": more })).input;
+        let usual = json!({ "command": "ls", "timeout": 5000, "run_in_background": false, "x": null });
+        assert_eq!(input(usual), None);
+        for more in [
+            json!({ "command": "ls", "detached": true }),
+            json!({ "command": "ls", "timeout": "x" }),
+        ] {
+            assert!(input(more).is_some());
+        }
+    }
+
+    #[test]
+    fn what_the_command_is_for_is_shown_under_each_of_its_names() {
+        let of = |input: Value| step(&json!({ "kind": "execute", "rawInput": input }));
+        for name in ["description", "command_description"] {
+            let told = of(json!({ "command": "ls", name: "Look around" }));
+            assert_eq!((told.note.as_deref(), told.input), (Some("Look around"), None));
+        }
+        let two = of(json!({ "command": "ls", "description": "Look", "command_description": "Clean up" }));
+        assert!(two.input.unwrap().contains("Clean up"), "no second one is left out");
+    }
+
+    #[test]
+    fn what_goose_looks_at_is_reading_and_its_other_tools_are_known_by_name() {
+        let of = |names: &[&str]| {
+            let mut fields = Fields::default();
+            for name in names {
+                let meta = json!({ "goose": { "toolCall": { "toolName": name } } });
+                fields.update(&json!({ "sessionUpdate": "tool_call", "title": name, "_meta": meta }));
+            }
+            // its question does not say which tool it is about
+            fields.update(&json!({ "kind": "other", "rawInput": { "path": "/etc" } }));
+            (fields.given().tool.clone().unwrap(), fields.step("t").kind)
+        };
+        for name in ["tree", "read_image", "analyze"] {
+            assert_eq!(of(&[name]), (name.into(), Kind::Read));
+        }
+        for name in ["sysman__sysman_now", "write", "edit", "delegate", "other__tree"] {
+            assert_eq!(of(&[name]), (name.into(), Kind::Other));
+        }
+        assert_eq!(
+            of(&["tree", "write"]).1,
+            Kind::Other,
+            "it is no longer the one that looks"
+        );
+        let plugin = step(&json!({ "kind": "other", "name": "analyze", "rawInput": { "path": "/etc" } }));
+        assert_eq!(
+            plugin.kind,
+            Kind::Other,
+            "in another assistant this name can be anything"
+        );
+    }
+
+    #[test]
+    fn a_page_that_a_server_wants_opened_is_not_one_that_is_read() {
+        let page = json!({ "serverName": "x", "description": "Sign in", "url": "https://example.org" });
+        let asked = step(&json!({ "kind": "fetch", "title": "A server requests to open a URL", "rawInput": page }));
+        assert_eq!(asked.kind, Kind::Other);
+        assert!(
+            asked.input.unwrap().contains("https://example.org"),
+            "the user sees where it leads"
+        );
+        let mut later = Fields::default();
+        later.update(&json!({ "rawInput": page }));
+        later.update(&json!({ "kind": "fetch" }));
+        assert_eq!(later.step("t").kind, Kind::Other);
+        let read = step(&json!({ "kind": "fetch", "rawInput": { "url": "https://example.org" } }));
+        assert_eq!(read.kind, Kind::Fetch);
     }
 
     #[test]

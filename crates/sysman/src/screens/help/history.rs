@@ -142,7 +142,7 @@ fn delete_question(title: &str, works: bool) -> Confirm {
         true => "The assistant that works in it is stopped.",
         false => "Its questions and answers are deleted.",
     };
-    let stays = "Your cases and the old texts of files that Ask changed stay. This can't be undone.";
+    let stays = "Your cases stay. This can't be undone.";
     Confirm {
         title: format!("Delete “{title}”?").into(),
         explain: format!("{what} {stays}").into(),

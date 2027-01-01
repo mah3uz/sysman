@@ -36,6 +36,7 @@ pub(super) enum Row {
     Item(u64),
     /// A piece of what the assistant wrote.
     Words(u64, Range<usize>),
+    /// One quiet line: a step, or a question that was answered.
     Step(u64),
     Working,
     Ending,
@@ -187,6 +188,7 @@ impl Help {
                         None => row(Row::Words(item.key, 0..words.text.len()), who),
                     },
                     Body::Step(_) => row(Row::Step(item.key), who),
+                    Body::Card(card) if card.state != CardState::Open => row(Row::Step(item.key), who),
                     _ => row(Row::Item(item.key), who),
                 }
                 last = Some(says.clone());
