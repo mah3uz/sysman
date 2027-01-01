@@ -28,6 +28,10 @@ import Topic from '../Topic.vue'
       The one you want is under <b>Not on this computer</b>? <b>How to install</b> opens the page of its maker. If more than
       one is connected, <b>Use first</b> sets which one Ask takes.
     </p>
+    <p>
+      <b>Local model</b> needs OpenCode (2.5 or newer) and a model in Ollama, LM Studio or llama.cpp on this computer. Under
+      <b>Model</b> you choose which one. Your questions go only to that model.
+    </p>
   </Topic>
 
   <Topic id="send">
@@ -53,7 +57,7 @@ import Topic from '../Topic.vue'
     <p>
       The assistant can read logs, settings and the state of services without asking. Before it changes something, a card
       shows you the command or the change. So it does before the assistant opens a file that can hold keys or passwords, such
-      as SSH keys or <code>.env</code>. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
+      as SSH keys or <code>.env</code>; Codex, Gemini and Antigravity can open those without a card. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
       allow</b> is there if the assistant offers it, but not for a step
       that can’t be undone, such as deleting a folder, or that restarts the computer: that card is red and says so.
     </p>
