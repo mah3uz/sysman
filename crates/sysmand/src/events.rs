@@ -16,7 +16,7 @@ use journal::categories::{INDEX_FIELDS, ids};
 use journal::findings::{
     BootEndFacts, BootEndVerdict, Detector, Finding, FindingKind, ResetKind, boot_end_verdict, decode_reset_reason,
 };
-use journal::packages::{self, Transaction};
+use journal::packages::{self, Transaction, nix::Nix};
 use journal::reader::{self, Access, Boot, Change, Fields, Filter, Journal, Seek};
 use schema::helper::{Request, SOCKET};
 use schema::zypper::Answer;
@@ -67,6 +67,7 @@ const RPM_DATABASES: [&str; 8] = [
     "var/lib/rpm/rpmdb.sqlite-wal",
     "var/lib/rpm/Packages",
 ];
+const NIX_TIMEOUT: Duration = Duration::from_secs(10);
 const ZYPPER_PID: &str = "run/zypp.pid";
 const ZYPPER_AGAIN: Duration = Duration::from_secs(3600);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
@@ -109,6 +110,8 @@ pub struct State {
     boot_us: Option<u64>,
     /// The start of the newest package transaction recorded.
     packages_us: Option<u64>,
+    /// What the Nix profiles and the running system last pointed to.
+    nix: Option<String>,
     /// The accounts and keys last seen.
     accounts: Option<String>,
     ports: Option<String>,
@@ -122,6 +125,7 @@ impl State {
             since_us: us("since_us"),
             boot_us: us("boot_us"),
             packages_us: us("packages_us"),
+            nix: rows.get("nix").cloned(),
             accounts: rows.get("accounts").cloned(),
             ports: rows.get("ports").cloned(),
         }
@@ -153,7 +157,7 @@ impl State {
             "packages_us": us(self.packages_us),
         });
         // a null would delete the row
-        for (name, kept) in [("accounts", &self.accounts), ("ports", &self.ports)] {
+        for (name, kept) in [("nix", &self.nix), ("accounts", &self.accounts), ("ports", &self.ports)] {
             if let Some(kept) = kept {
                 rows[name] = kept.as_str().into();
             }
@@ -684,6 +688,20 @@ fn zypper_runs(root: &Path) -> bool {
         .is_ok_and(|pid| root.join(format!("proc/{pid}")).exists())
 }
 
+/// Nix keeps no log, so a change is told from where its links pointed before.
+fn nix_events(nix: &Nix, state: &mut State, run: packages::nix::Run) -> Vec<Event> {
+    let mut seen = state
+        .nix
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let txs = nix.switched(&mut seen, run);
+    if !seen.is_empty() {
+        state.nix = serde_json::to_string(&seen).ok();
+    }
+    txs.iter().map(package_event).collect()
+}
+
 struct Packages {
     root: PathBuf,
     seen: Option<Stamps>,
@@ -706,10 +724,12 @@ impl Packages {
     /// One event per transaction since the newest recorded, read only when a log's mtime or size changed. The newest is
     /// read again, as it may still have been running.
     fn poll(&mut self, state: &mut State, from_us: u64) -> Vec<Event> {
+        let nix_store = |args: &[&str]| crate::collectors::netinfo::run("nix-store", args, NIX_TIMEOUT).ok();
+        let mut events = nix_events(&Nix::here(&self.root), state, &nix_store);
         let stamp = stamps(&self.root, &PACKAGE_LOGS);
         let due = self.zypper.due(&self.root);
         if due.is_none() && self.seen.as_ref() == Some(&stamp) {
-            return Vec::new();
+            return events;
         }
         self.seen = Some(stamp);
         let since = state.packages_us.unwrap_or(from_us);
@@ -718,7 +738,8 @@ impl Packages {
         if let Some(newest) = txs.iter().map(|t| t.start_us).max() {
             state.packages_us = Some(newest.max(since));
         }
-        txs.iter().map(package_event).collect()
+        events.extend(txs.iter().map(package_event));
+        events
     }
 }
 
@@ -1950,6 +1971,37 @@ mod tests {
         std::fs::create_dir_all(&dnf).unwrap();
         std::fs::write(dnf.join("transaction_history.sqlite-wal"), "x").unwrap();
         assert_eq!(poll(), 2);
+    }
+
+    #[test]
+    fn a_nix_switch_is_one_event_and_is_told_from_the_state_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let link = |at: &str, to: &str| {
+            let at = root.path().join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&at);
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        let environment = |n: u8, package: &str| {
+            let env = format!("/nix/store/{n:032}-user-environment");
+            std::fs::create_dir_all(root.path().join(&env[1..])).unwrap();
+            link("nix/var/nix/profiles/per-user/alice/profile", &env);
+            (env, format!("/nix/store/{n:032}-{package}\n"))
+        };
+        let nix = Nix::new(root.path(), Path::new("/home/alice/.local/state"), "alice");
+        let first = environment(1, "htop-3.5.1");
+        let mut state = State::default();
+        assert!(nix_events(&nix, &mut state, &|_| panic!("nothing moved")).is_empty());
+        let second = environment(2, "htop-3.5.3");
+        let refs = HashMap::from([first, second]);
+        let kept = state.rows()["nix"].as_str().unwrap().to_owned();
+        let rows = HashMap::from([("nix".to_owned(), kept)]);
+        let mut state = State::from_rows(&rows);
+        let events = nix_events(&nix, &mut state, &|args| refs.get(args[2]).cloned());
+        let summaries: Vec<_> = events.iter().map(|e| e.summary.as_str()).collect();
+        assert_eq!(summaries, ["1 package upgraded"]);
+        assert_eq!(events[0].data["manager"], "nix");
+        assert!(nix_events(&nix, &mut state, &|_| panic!("nothing moved")).is_empty());
     }
 
     struct Closed(Fixture);

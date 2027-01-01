@@ -113,6 +113,7 @@ pub enum Source {
     DnfHistory,
     RpmDatabase,
     ZyppLog,
+    NixProfiles,
     SnapLinks,
     Journal,
     FileTimes,
@@ -309,6 +310,14 @@ impl JournalState {
         } else {
             None
         }
+    }
+}
+
+/// `nix-store` as Nix history asks for it, bounded like every other program.
+pub(super) fn nix_store(cancel: &AtomicBool) -> impl Fn(&[&str]) -> Option<String> {
+    |args| {
+        let ran = run_within(SOURCE_BUDGET, cancel, "nix-store", args).ok()?;
+        ran.ok.then_some(ran.stdout)
     }
 }
 
