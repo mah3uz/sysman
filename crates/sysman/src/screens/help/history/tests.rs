@@ -64,17 +64,24 @@ fn ask(cx: &mut TestAppContext) -> (Entity<Help>, &mut VisualTestContext) {
     (help, cx)
 }
 
+/// The titles, without how they stand and when.
 fn listed_now(cx: &mut VisualTestContext) -> Vec<String> {
     let all = met(cx);
     let mut lines: Vec<_> = all.iter().filter(|e| e.role() == Some(Role::ListBoxOption)).collect();
     lines.sort_by_key(|e| u32::from(e.bounds().top()));
-    lines.into_iter().filter_map(|e| e.label().map(str::to_owned)).collect()
+    let title = |label: &str| label.rsplitn(3, ", ").last().unwrap_or_default().to_owned();
+    lines.into_iter().filter_map(|e| e.label().map(title)).collect()
+}
+
+fn is_of(label: Option<&str>, name: &str) -> bool {
+    let rest = label.and_then(|label| label.strip_prefix(name));
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(", "))
 }
 
 #[track_caller]
 fn at(name: &str, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
     let all = met(cx);
-    let found = all.iter().find(|e| e.label() == Some(name));
+    let found = all.iter().find(|e| is_of(e.label(), name));
     let names: Vec<_> = all.iter().filter_map(|e| e.label()).collect();
     found
         .unwrap_or_else(|| panic!("no {name:?} in {names:?}"))
@@ -89,7 +96,7 @@ fn click(name: &str, cx: &mut VisualTestContext) {
 }
 
 fn has(name: &str, cx: &mut VisualTestContext) -> bool {
-    met(cx).iter().any(|e| e.label() == Some(name))
+    met(cx).iter().any(|e| is_of(e.label(), name))
 }
 
 fn right_click(name: &str, cx: &mut VisualTestContext) {
@@ -124,20 +131,24 @@ fn search(help: &Entity<Help>, words: &str, cx: &mut VisualTestContext) {
     cx.simulate_input(words);
 }
 
+fn head(us: i64) -> Head {
+    Head {
+        id: us.to_string(),
+        title: String::new(),
+        started_us: us as u64,
+        last_us: us as u64,
+        asks: 1,
+        pinned: false,
+        assistant: None,
+        stand: Stand::Answered,
+    }
+}
+
 fn under(last_us: &[i64], today: Date, tz: &TimeZone) -> Vec<&'static str> {
-    let heads: Vec<Head> = last_us
-        .iter()
-        .map(|&us| Head {
-            id: us.to_string(),
-            title: String::new(),
-            started_us: us as u64,
-            last_us: us as u64,
-            asks: 1,
-        })
-        .collect();
+    let heads: Vec<Head> = last_us.iter().map(|us| head(*us)).collect();
     let days = lines(&heads, None, today, tz).into_iter();
     days.filter_map(|l| match l {
-        Line::Day(day) => Some(day),
+        Line::Group(day) => Some(day),
         Line::Talk(_) => None,
     })
     .collect()
@@ -167,6 +178,82 @@ fn a_conversation_is_under_the_day_it_was_on_here() {
         ["Today"],
         "a clock that was wrong"
     );
+}
+
+// Under "Yesterday" the hour is enough, but a pinned one has no group that says its day.
+#[test]
+fn a_time_says_the_day_that_its_group_does_not_say() {
+    let tz = TimeZone::UTC;
+    let today = date(2027, 1, 1);
+    let when = |ago: i64, pinned| {
+        let at = today
+            .at(9, 5, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap()
+            .timestamp()
+            .as_microsecond();
+        let last = at - ago * 86_400_000_000;
+        when(&Head { pinned, ..head(last) }, today, &tz)
+    };
+    assert_eq!([when(0, false), when(0, true)], ["09:05", "09:05"]);
+    assert_eq!([when(1, false), when(1, true)], ["09:05", "Thu 09:05"]);
+    assert_eq!([when(7, false), when(8, false)], ["Fri 09:05", "Dec 24"]);
+}
+
+#[gpui::test]
+fn a_pinned_conversation_stays_above_newer_ones_also_after_a_new_start(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let [_, _, disk] = three();
+    let (help, cx) = ask(cx);
+    keys_on_the_list(&help, cx);
+    let pin = ["shift-f10", "down", "down", "enter"];
+    hit("end", cx);
+    pin.into_iter().for_each(|key| hit(key, cx));
+    assert_eq!(listed_now(cx), [DISK, FAN, SOUND]);
+    let pinned = |id: &str| asks::list().unwrap().talks.iter().any(|t| t.id == id && t.pinned);
+    assert!(pinned(&disk));
+    assert!(help.read_with(cx, |help, cx| help.history.read(cx).lines[0] == Line::Group(PINNED)));
+
+    let again = cx.update(|_, cx| cx.new(|cx| History::new(false, cx)));
+    settle(cx);
+    let first = again.read_with(cx, |history, _| history.talk(1).map(|t| t.title.clone()));
+    assert_eq!(first.as_deref(), Some(DISK));
+
+    search(&help, "disk", cx);
+    settle(cx);
+    assert_eq!(listed_now(cx), [DISK]);
+    hit("escape", cx);
+
+    keys_on_the_list(&help, cx);
+    hit("home", cx);
+    pin.into_iter().for_each(|key| hit(key, cx));
+    assert!(!pinned(&disk));
+    assert_eq!(listed_now(cx), [FAN, SOUND, DISK]);
+}
+
+#[gpui::test]
+fn a_long_title_has_room_for_two_lines_and_a_short_one_takes_one(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let long = "There is no sound from my headset since the update, only from the speakers";
+    let now = now_us();
+    kept(&long.repeat(2), "", now);
+    kept(long, "", now - MINUTE);
+    kept(FAN, "", now - 2 * MINUTE);
+    let (_, cx) = ask(cx);
+    let all = met(cx);
+    let mut lines: Vec<_> = all.iter().filter(|e| e.role() == Some(Role::ListBoxOption)).collect();
+    lines.sort_by_key(|e| u32::from(e.bounds().top()));
+    let heights: Vec<_> = lines.iter().map(|e| e.bounds().size.height).collect();
+    assert_eq!(heights[0], heights[1]);
+    assert!(heights[1] > heights[2], "{heights:?}");
+}
+
+#[gpui::test]
+fn an_empty_list_says_what_to_ask(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let (help, cx) = ask(cx);
+    let told = help.read_with(cx, |help, cx| help.history.read(cx).instead());
+    assert!(told.unwrap().contains("why is it slow"));
 }
 
 #[gpui::test]
@@ -205,7 +292,7 @@ fn the_keys_alone_reach_open_rename_and_menu(cx: &mut TestAppContext) {
     assert_eq!(listed_now(cx), [FAN, "The headset", DISK]);
 
     hit("shift-f10", cx);
-    assert!(has("Rename", cx) && has("Delete", cx));
+    assert!(["Rename", "Pin to top", "Delete"].into_iter().all(|name| has(name, cx)));
     hit("down", cx);
     hit("enter", cx);
     cx.simulate_input("The speakers");
@@ -232,11 +319,11 @@ fn the_button_under_the_pointer_opens_the_same_menu_as_a_right_click(cx: &mut Te
     let _folder = folder();
     three();
     let (_, cx) = ask(cx);
-    assert!(!has("Rename or delete", cx), "at rest a line is only its title");
+    assert!(!has(MENU, cx), "at rest a line has no button");
     let line = at(SOUND, cx);
     cx.simulate_mouse_move(line, None, Modifiers::default());
     settle(cx);
-    click("Rename or delete", cx);
+    click(MENU, cx);
     assert!(has("Rename", cx) && has("Delete", cx));
     hit("escape", cx);
     assert!(!has("Rename", cx));
@@ -277,7 +364,7 @@ fn a_search_looks_in_the_answers_too_and_escape_brings_all_back(cx: &mut TestApp
     assert_eq!(listed_now(cx), [SOUND]);
     cx.simulate_input(" zebra");
     settle(cx);
-    assert!(has("Nothing found", cx));
+    assert!(has(NOT_FOUND, cx));
     hit("escape", cx);
     assert_eq!(listed_now(cx), [FAN, SOUND, DISK]);
 }

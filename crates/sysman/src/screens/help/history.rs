@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px, size,
+    AnyElement, App, AppContext, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px, size,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -24,25 +24,36 @@ use jiff::civil::Date;
 use jiff::{Timestamp, tz::TimeZone};
 
 use super::assistant::{Assistant, assistant};
-use crate::data::asks::{self, All, Head};
+use crate::data::asks::{self, All, Head, Stand};
+use crate::data::desktop::Program;
 use crate::data::logs::now_us;
+use crate::screens::logs::model::clock;
+use crate::screens::processes::Icons;
+use crate::ui::looks::Looks as _;
 use crate::ui::settings;
-use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::button::named;
+use crate::ui::widgets::app_icon::card;
+use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::confirm::Confirm;
-use crate::ui::widgets::mark::{Tone, ToneColour as _, dot};
+use crate::ui::widgets::mark::{Tone, ToneColour as _, status};
 use crate::ui::widgets::rows::{ListKey, list_key, menu_anchor, open_menu, step};
 use crate::ui::widgets::sidebar::{Side, Sidebar, Widths};
-use crate::ui::widgets::sidebar_list::{group, item, listed, more, naming, pane};
+use crate::ui::widgets::sidebar_list::{MARK, group, listed, listed_size, more, naming, pane};
 use crate::ui::widgets::text::{announced, caption_said};
 use crate::ui::widgets::toolbar::search_field;
 
-const WIDTHS: Widths = Widths::new(260., 220., 420.);
+const WIDTHS: Widths = Widths::new(280., 220., 420.);
 const PAUSE: Duration = Duration::from_millis(250);
-const DAY: f32 = 34.;
-const LINE: f32 = line(BODY) + 7.;
-const EMPTY: &str = "What you ask is kept here, so that you can come back to it.";
+const GROUP: f32 = 34.;
+const NAMING: f32 = 40.;
+const AROUND: f32 = 8.;
+/// Between two conversations.
+const APART: f32 = 2.;
+const PINNED: &str = "Pinned";
+const EMPTY: &str = "Ask something like “why is it slow?”, and you can come back to it here.";
+const EMPTY_OFF: &str = "Ask something like “why is it slow?”.";
+const NOT_FOUND: &str = "No conversation has these words.";
+const MENU: &str = "Rename, pin or delete";
 const OFF: &str = "New conversations are not kept.";
 
 /// The user chose a conversation or a new one, and wants to write.
@@ -50,7 +61,7 @@ pub struct Chosen;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Line {
-    Day(&'static str),
+    Group(&'static str),
     Talk(usize),
 }
 
@@ -68,16 +79,40 @@ fn title_of(day: Date, today: Date) -> &'static str {
     }
 }
 
+/// The day only where its group does not say it.
+fn when(talk: &Head, today: Date, tz: &TimeZone) -> String {
+    let pattern = match (today - day(talk.last_us, tz)).get_days() {
+        ..=0 => "%H:%M",
+        1 if !talk.pinned => "%H:%M",
+        1..=7 => "%a %H:%M",
+        _ => "%b %-d",
+    };
+    clock(talk.last_us, pattern, tz)
+}
+
+fn word(stand: Stand) -> &'static str {
+    match stand {
+        Stand::Working => "Working…",
+        Stand::Waiting => "Waiting for you",
+        Stand::Answered => "Answered",
+        Stand::Stopped => "Stopped",
+    }
+}
+
 fn lines(talks: &[Head], found: Option<&[String]>, today: Date, tz: &TimeZone) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut under = "";
-    for (i, talk) in talks.iter().enumerate() {
+    let (pinned, others): (Vec<_>, Vec<_>) = talks.iter().enumerate().partition(|(_, talk)| talk.pinned);
+    for (i, talk) in pinned.into_iter().chain(others) {
         if found.is_some_and(|found| !found.contains(&talk.id)) {
             continue;
         }
-        let title = title_of(day(talk.last_us, tz), today);
+        let title = match talk.pinned {
+            true => PINNED,
+            false => title_of(day(talk.last_us, tz), today),
+        };
         if title != under {
-            lines.push(Line::Day(title));
+            lines.push(Line::Group(title));
             under = title;
         }
         lines.push(Line::Talk(i));
@@ -100,7 +135,7 @@ impl Drop for Search {
 struct Seen {
     kept: u64,
     shown: Option<String>,
-    at_work: Option<(String, bool)>,
+    at_work: Option<(String, Stand)>,
 }
 
 impl Seen {
@@ -108,7 +143,7 @@ impl Seen {
         Self {
             kept: assistant.kept(),
             shown: assistant.shown().map(str::to_owned),
-            at_work: assistant.at_work().map(|(id, waits)| (id.to_owned(), waits)),
+            at_work: assistant.at_work().map(|(id, stand)| (id.to_owned(), stand)),
         }
     }
 }
@@ -251,7 +286,7 @@ impl History {
     fn talk(&self, line: usize) -> Option<&Head> {
         match self.lines.get(line)? {
             Line::Talk(i) => self.talks().get(*i),
-            Line::Day(_) => None,
+            Line::Group(_) => None,
         }
     }
 
@@ -426,36 +461,51 @@ impl History {
         open_menu(window);
     }
 
+    /// Of one conversation in the list.
+    fn width(&self, window: &Window, cx: &App) -> Pixels {
+        let border = px(1.);
+        self.sidebar.read(cx).laid() - border - rem_px(2. * AROUND).to_pixels(window.rem_size())
+    }
+
     fn line(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(talk) = self.talk(i) else {
-            let day = match self.lines.get(i) {
-                Some(Line::Day(day)) => day,
+            let title = match self.lines.get(i) {
+                Some(Line::Group(title)) => title,
                 _ => "",
             };
-            return group(day, cx).h(rem_px(DAY)).into_any_element();
+            return group(title, cx).h(rem_px(GROUP)).into_any_element();
         };
         let id = talk.id.clone();
+        let who = talk
+            .assistant
+            .as_ref()
+            .map_or("sysman".into(), |name| name.to_lowercase());
+        let look = Icons::index(cx).program(Program::new(&who, ""));
+        let mark = card(look, IconName::Monitor, MARK);
         if let Some((_, input)) = self.renaming.as_ref().filter(|(of, _)| *of == id) {
-            return naming(input, cx).h(rem_px(LINE)).into_any_element();
+            let row = div().h_full().flex().items_center().gap(rem_px(4.)).pl(rem_px(AROUND));
+            return row
+                .child(mark)
+                .child(naming(input, cx).flex_1().min_w_0())
+                .into_any_element();
         }
+        let t = theme(cx);
         let at_work = self.seen.at_work.as_ref().filter(|(at, _)| *at == id);
-        let mark = at_work.map(|(_, waits)| match waits {
-            true => (Tone::Notice, "Waits for your answer"),
-            false => (Tone::Quiet, "The assistant is at work"),
-        });
+        let stand = at_work.map_or(talk.stand, |(_, stand)| *stand);
+        let when = when(talk, self.today, &TimeZone::system());
         let title: SharedString = talk.title.clone().into();
+        let pinned = talk.pinned;
+        let (_, is_cut) = listed_size(&title, self.width(window, cx), window, cx);
         let is = |of: &Option<String>| of.as_ref() == Some(&id);
+        let is_shown = is(&self.seen.shown);
         let is_reached = self.reached() == Some(i);
         let by_keys = is_reached && self.keys.is_focused(window) && window.last_input_was_keyboard();
         let menu_open = is(&self.menu_of);
-        let has_button = by_keys || menu_open || is(&self.under_pointer);
-        let said = match mark {
-            Some((_, word)) => format!("{title}, {word}"),
-            None => title.to_string(),
-        };
+        let has_button = is_shown || by_keys || menu_open || is(&self.under_pointer);
+        let said = format!("{title}, {}, {when}", word(stand));
         let button = has_button.then(|| {
             let id = id.clone();
-            named(Button::new("history-menu"), "Rename or delete")
+            named(Button::new("history-menu"), MENU)
                 .ghost()
                 .xsmall()
                 .tab_stop(false)
@@ -466,28 +516,36 @@ impl History {
                     cx.notify();
                 }))
         });
-        let mark = mark.map(|(tone, word)| {
-            div()
-                .id("history-mark")
-                .p(rem_px(3.))
-                .child(dot(tone.colour(theme(cx)), 6.))
-                .tooltip(move |window, cx| Tooltip::new(word).build(window, cx))
-        });
+        let stands = match stand {
+            Stand::Waiting => status(Tone::Warning.colour(t), word(stand))
+                .text_color(t.ink(Tone::Warning.colour(t)))
+                .font_weight(t.weight_medium),
+            Stand::Working => status(Tone::Notice.colour(t), word(stand)),
+            Stand::Answered | Stand::Stopped => div().child(word(stand)),
+        };
+        let time = div().flex_1().min_w_0().truncate().child(format!(" · {when}"));
+        let below = div()
+            .child(stands.flex_shrink_0())
+            .child(time.font_features(t.numbers.clone()))
+            .children(button);
         let (opens, points, menu) = (id.clone(), id.clone(), cx.entity().downgrade());
         // while it is saved a conversation can be here twice, and two rows of one id share whether they are pointed at
         listed(
             format!("history-{i}-{id}"),
+            mark,
             title.clone(),
-            is(&self.seen.shown),
+            below,
+            is_shown,
             by_keys,
             cx,
         )
         .relative()
-        .pr(rem_px(3.))
         .aria_label(said)
-        .when(menu_open && !is(&self.seen.shown), |d| d.bg(theme(cx).card))
+        .when(menu_open && !is_shown, |d| d.bg(theme(cx).card))
         .when(is_reached, |d| d.aria_active_descendant())
-        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+        .when(is_cut, |d| {
+            d.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+        })
         .on_hover(cx.listener(move |this, over: &bool, _, cx| {
             if *over {
                 this.under_pointer = Some(points.clone());
@@ -497,8 +555,6 @@ impl History {
             cx.notify();
         }))
         .on_click(cx.listener(move |this, _, _, cx| this.open(&opens, cx)))
-        .children(mark)
-        .children(button)
         .when(is_reached, |d| {
             // below the button, which would take the keys from the list
             let corner = div().absolute().bottom_0().right(rem_px(12.)).size(px(1.));
@@ -521,12 +577,21 @@ impl History {
                 .ok();
             })
             .detach();
-            let ((renames, renamed), (deletes, deleted)) = (of(&id), of(&id));
+            let ((renames, renamed), (pins, to_pin), (deletes, deleted)) = (of(&id), of(&id), of(&id));
             m.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
                 renames
                     .update(cx, |this, cx| this.start_renaming(&renamed, window, cx))
                     .ok();
             }))
+            .item(
+                PopupMenuItem::new(if pinned { "Unpin" } else { "Pin to top" }).on_click(move |_, _, cx| {
+                    pins.update(cx, |this, cx| {
+                        this.assistant.update(cx, |a, cx| a.pin(&to_pin, !pinned, cx))
+                    })
+                    .ok();
+                }),
+            )
+            .separator()
             .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
                 deletes
                     .update(cx, |this, cx| this.ask_to_delete(&deleted, window, cx))
@@ -537,16 +602,23 @@ impl History {
     }
 
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let height = |line: &Line| match line {
-            Line::Day(_) => DAY,
-            Line::Talk(_) => LINE,
+        let scaled = |v: f32| rem_px(v).to_pixels(window.rem_size());
+        let width = self.width(window, cx);
+        let renamed = self.renaming.as_ref().map(|(id, _)| id);
+        let height = |i: usize| match self.talk(i) {
+            None => scaled(GROUP),
+            Some(talk) if Some(&talk.id) == renamed => scaled(NAMING + APART),
+            Some(talk) => listed_size(&talk.title, width, window, cx).0 + scaled(APART),
         };
-        let sizes = self.lines.iter().map(|line| {
-            let height = rem_px(height(line)).to_pixels(window.rem_size());
-            size(px(0.), height)
-        });
+        let sizes = (0..self.lines.len()).map(|i| size(px(0.), height(i)));
         let build = |this: &mut Self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>| {
-            let line = |i| div().px(rem_px(8.)).child(this.line(i, window, cx));
+            let line = |i| {
+                div()
+                    .size_full()
+                    .px(rem_px(AROUND))
+                    .pb(rem_px(APART))
+                    .child(this.line(i, window, cx))
+            };
             range.map(line).collect::<Vec<_>>()
         };
         div()
@@ -574,9 +646,9 @@ impl History {
             None => Some(SharedString::default()),
             Some(Err(why)) => Some(why.clone().into()),
             Some(Ok(_)) if !self.lines.is_empty() => None,
-            Some(Ok(_)) if self.found.is_some() => Some("Nothing found".into()),
-            Some(Ok(all)) if all.broken.is_empty() && asks::on() => Some(EMPTY.into()),
-            Some(Ok(_)) => Some(SharedString::default()),
+            Some(Ok(_)) if self.found.is_some() => Some(NOT_FOUND.into()),
+            Some(Ok(_)) if asks::on() => Some(EMPTY.into()),
+            Some(Ok(_)) => Some(EMPTY_OFF.into()),
         }
     }
 
@@ -609,7 +681,7 @@ impl History {
 
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.get_or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search conversations"));
             cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.look(PAUSE, cx);
@@ -634,17 +706,19 @@ impl Render for History {
         if self.today != day(now_us(), &TimeZone::system()) {
             self.lay();
         }
-        let new = item("history-new", IconName::Plus, "New question", false, cx)
-            .role(Role::Button)
-            .on_click(cx.listener(|this, _, _, cx| this.open_new(cx)))
-            .test_support();
+        let new = button("history-new", "New question", cx)
+            .icon(Icon::new(IconName::Plus))
+            .w_full()
+            .h(rem_px(30.))
+            .on_click(cx.listener(|this, _, _, cx| this.open_new(cx)));
         let top = div()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(rem_px(6.))
-            .px(rem_px(8.))
+            .gap(rem_px(8.))
+            .px(rem_px(AROUND))
             .pt(rem_px(8.))
+            .pb(rem_px(2.))
             .child(new)
             .child(
                 div()
@@ -661,7 +735,7 @@ impl Render for History {
         let found = self.found.as_ref().map(|_| {
             let count = self.lines.iter().filter(|l| matches!(l, Line::Talk(_))).count();
             match count {
-                0 => "Nothing found".to_owned(),
+                0 => NOT_FOUND.to_owned(),
                 1 => "One conversation found".to_owned(),
                 n => format!("{n} conversations found"),
             }

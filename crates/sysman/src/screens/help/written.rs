@@ -36,6 +36,7 @@ pub fn ask(asked: &Asked, before: Ask) -> Ask {
         parts,
         talk: before.talk,
         assistant: before.assistant,
+        unfinished: before.unfinished,
     }
 }
 

@@ -18,7 +18,7 @@ use crate::prefs::prefs;
 pub use crate::folder::Broken;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::INSTEAD;
-pub use store::{All, Head, count_and_size, list, path, read, remove, remove_all, rename, save, search, tidy};
+pub use store::{All, Head, count_and_size, list, path, pin, read, remove, remove_all, rename, save, search, tidy};
 
 pub const COUNT_MAX: usize = 500;
 /// Of all talks together, in bytes.
@@ -101,6 +101,9 @@ pub struct Talk {
     id: String,
     /// The user's own title. Only [`rename`] changes it.
     name: Option<String>,
+    /// Only [`pin`] changes it.
+    #[serde(default)]
+    pinned: bool,
     pub started_us: u64,
     last_us: u64,
     /// The file was full, so the end is missing.
@@ -122,6 +125,28 @@ pub struct Ask {
     pub talk: Vec<Line>,
     /// The name of the one that was asked.
     pub assistant: Option<String>,
+    /// The assistant was at work or waited for the user when this was written. `None` from a sysman that did not keep it.
+    pub unfinished: Option<bool>,
+}
+
+/// How a conversation stands. In a file it is one of the last two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stand {
+    Working,
+    Waiting,
+    Answered,
+    Stopped,
+}
+
+impl Stand {
+    fn of(unfinished: Option<bool>, answered: bool, last: Option<By>) -> Self {
+        let answered = match (unfinished, last) {
+            (Some(unfinished), _) => !unfinished,
+            (None, Some(by)) => !matches!(by, By::User | By::Sysman),
+            (None, None) => answered,
+        };
+        if answered { Self::Answered } else { Self::Stopped }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +203,7 @@ impl Talk {
             revision: Revision::default(),
             id: id(now_us, RandomState::new().hash_one(now_us)),
             name: None,
+            pinned: false,
             started_us: now_us,
             last_us: now_us,
             cut: false,
@@ -196,12 +222,19 @@ impl Talk {
     }
 
     pub fn head(&self) -> Head {
+        let last = self.asks.last();
         Head {
             id: self.id.clone(),
             title: self.title(),
             started_us: self.started_us,
             last_us: self.last_us(),
             asks: self.asks.len(),
+            pinned: self.pinned,
+            assistant: self.asks.iter().rev().find_map(|a| a.assistant.clone()),
+            stand: last.map_or(Stand::Stopped, |a| {
+                let answered = a.title.is_some() || !a.parts.is_empty();
+                Stand::of(a.unfinished, answered, a.talk.last().map(|l| l.by))
+            }),
         }
     }
 

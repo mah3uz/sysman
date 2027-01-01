@@ -76,8 +76,8 @@ pub(super) fn about() -> String {
         "What you ask, and what sysman and an assistant answered, is kept on this computer only, so that you can open it \
          again. The lines of the log that an answer shows are kept with it. Of what a command printed, only the first \
          line is. Passwords and keys are taken out, as far as sysman recognises them. Each goes by itself after \
-         {DAYS_MAX} days without a new question. Turned off, nothing new is kept. What is there goes after its \
-         {DAYS_MAX} days, or when you delete it."
+         {DAYS_MAX} days without a new question, except one that you pinned. Turned off, nothing new is kept. What is \
+         there goes after its {DAYS_MAX} days, or when you delete it."
     )
 }
 
