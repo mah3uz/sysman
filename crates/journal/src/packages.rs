@@ -1,5 +1,4 @@
-//! Package-manager history from pacman, dpkg, apt and zypper logs, dnf's databases and Nix generations, grouped into
-//! transactions.
+//! Package-manager history from pacman, dpkg, apt, zypper, dnf and Nix, grouped into transactions.
 
 pub mod dnf;
 pub mod nix;
@@ -324,8 +323,7 @@ fn apt_change(action: Action, entry: &str) -> Option<Change> {
     })
 }
 
-/// Reads whichever of pacman, dpkg, apt, dnf, zypper and Nix history exist on this machine; transactions
-/// that ended before `since_us` are dropped.
+/// Every history this machine has, without the transactions that ended before `since_us`.
 pub fn read_history(
     since_us: u64,
     ask: impl FnOnce(Request) -> Option<Answer>,

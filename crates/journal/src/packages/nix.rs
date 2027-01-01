@@ -62,8 +62,7 @@ impl Nix {
         self.real(Path::new(PROFILES)).is_dir()
     }
 
-    /// One transaction for each generation made between `from_us` and `to_us` whose packages differ from those of
-    /// the surviving generation before it.
+    /// A transaction for each generation in the range that differs from the surviving one before it.
     pub fn history(&self, from_us: u64, to_us: u64, run: Run) -> History {
         let mut out = History::default();
         if !self.present() {
@@ -107,8 +106,7 @@ impl Nix {
         out
     }
 
-    /// What changed since `seen`, which holds what each profile and the running system pointed to, and is brought
-    /// up to date. Nothing is run while they point where they did.
+    /// What changed since `seen`, where each profile and the running system pointed, which is brought up to date.
     pub fn switched(&self, seen: &mut BTreeMap<String, String>, run: Run) -> Vec<Transaction> {
         if !self.present() {
             return Vec::new();
