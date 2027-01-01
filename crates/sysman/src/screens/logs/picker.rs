@@ -239,12 +239,7 @@ impl Logs {
                 .flex()
                 .flex_col()
                 .gap(rem_px(3.))
-                .child(
-                    div()
-                        .text_size(t.small_caption)
-                        .text_color(t.text_secondary)
-                        .child(label),
-                )
+                .child(div().text_size(t.caption).text_color(t.text_secondary).child(label))
                 .child(
                     Input::new(input)
                         .small()
@@ -303,7 +298,7 @@ impl Logs {
             ));
         let picked = self.picked(cx);
         let ok = matches!(picked, Some(Ok(_)));
-        let says = div().flex().flex_col().gap(rem_px(3.)).text_size(t.caption);
+        let says = div().flex().flex_col().gap(rem_px(3.)).text_size(t.body);
         let says = match picked {
             Some(Ok(p)) => says.child(p.reads_as).children(
                 p.notes
@@ -316,7 +311,7 @@ impl Logs {
         panel
             .child(fields)
             .child(says)
-            .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(HINT))
+            .child(div().text_size(t.caption).text_color(t.text_tertiary).child(HINT))
             .child(
                 div().flex().flex_row().justify_end().child(
                     Button::new("logs-picker-show")

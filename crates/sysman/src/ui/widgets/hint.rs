@@ -18,7 +18,7 @@ pub fn helper_hint<I: Into<ElementId>, T: Into<SharedString>>(
         .flex_row()
         .items_center()
         .gap(rem_px(7.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .text_color(t.text_secondary)
         .child(
             Icon::new(IconName::Lock)

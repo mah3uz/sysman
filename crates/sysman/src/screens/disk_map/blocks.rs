@@ -17,6 +17,7 @@ use super::{DiskMap, compact, now_s, tree_key};
 use crate::charts::format::bytes;
 use crate::charts::trend::shape;
 use crate::data::diskmap::{DIR, Kind, Tree};
+use crate::ui::theme::sizes::{CAPTION, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::labelled;
 use crate::ui::widgets::legend::{item, square};
@@ -32,9 +33,7 @@ pub(super) const MAX_TILES_PER_FOLDER: usize = 400;
 pub(super) const LABEL_MIN_W: f32 = 56.;
 pub(super) const LABEL_MIN_H: f32 = 20.;
 /// Treemap labels never shrink below these; a tile too small for them goes unlabelled.
-pub(super) const TILE_NAME: f32 = 12.;
-pub(super) const TILE_SIZE: f32 = 11.;
-pub(super) const TILE_LINE: f32 = 15.;
+pub(super) const TILE_LINE: f32 = line(CAPTION);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(super) struct Rect {
@@ -366,7 +365,7 @@ impl DiskMap {
                     .gap_y(px(4.))
                     .px(rem_px(14.))
                     .pb(rem_px(8.))
-                    .text_size(t.small_caption)
+                    .text_size(t.body)
                     .text_color(t.text_secondary)
                     .children(legend.into_iter().map(|(label, c)| item(square(c), label))),
             )
@@ -452,7 +451,7 @@ impl Surface {
         let t = theme(cx);
         let (secondary, text, page, wash) = (t.text_secondary, t.text, t.window, t.wash);
         let k = window.rem_size() / px(16.);
-        let (name_size, size_size) = (px(TILE_NAME * k), px(TILE_SIZE * k));
+        let (name_size, size_size) = (t.caption, t.small_caption);
         let features = t.numbers.clone();
         let tiles = self.tiles(bounds, k);
         let origin = bounds.origin;

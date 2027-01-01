@@ -46,7 +46,7 @@ pub fn legend(width_s: i64, cx: &App) -> impl IntoElement {
         .flex()
         .flex_row()
         .gap(rem_px(16.))
-        .text_size(t.small_caption)
+        .text_size(t.body)
         .text_color(t.text_secondary)
         .child(item(line(t.text_secondary), format!("Average ({step})")))
         .child(item(band(t.text_secondary.opacity(0.3)), "Recorded range"))
@@ -65,7 +65,7 @@ pub fn series(
         .id(id)
         .flex_shrink_0()
         .max_w(rem_px(220.))
-        .text_size(t.small_caption)
+        .text_size(t.body)
         .font_features(t.numbers.clone())
         .child(div().flex_shrink_0().text_color(t.text_secondary).child(value.into()))
 }

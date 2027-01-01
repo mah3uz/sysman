@@ -9,9 +9,10 @@ use gpui_kit_assets::IconName;
 
 use crate::charts::trend::{dot, shape};
 use crate::ui::shell::paused;
-use crate::ui::theme::theme;
+use crate::ui::theme::sizes::{BODY, line};
+use crate::ui::theme::{rem_px, theme};
 
-pub const HEIGHT: Pixels = px(240.);
+pub const HEIGHT: f32 = 240.;
 /// Dot speed along a line, px/s, for an idle and for a saturated flow.
 pub const SPEED: (f64, f64) = (40., 90.);
 /// Share of dot slots lit for an idle and for a saturated flow; a heavier flow shows more dots, not faster ones.
@@ -26,11 +27,11 @@ const MAX_FRAME_S: f64 = 0.25;
 const FADE_PX: f64 = 14.;
 /// Watts at which a flow counts as half saturated.
 const HALF_W: f64 = 25.;
-const LEFT_X: f32 = 56.;
-const SINK_WIDTH: f32 = 132.;
+const LEFT_X: f32 = 4.75 * BODY;
+const SINK_WIDTH: f32 = 11.5 * BODY;
 const HUB_SIZE: (f32, f32) = (86., 64.);
-const STACKED_HUB_SIZE: (f32, f32) = (132., 42.);
-const LINE: Pixels = px(14.);
+const STACKED_HUB_SIZE: (f32, f32) = (11.5 * BODY, 2. * LINE + 12.);
+const LINE: f32 = line(BODY);
 
 /// A left-column node: an energy source such as the wall or the battery.
 pub enum Source {
@@ -279,13 +280,14 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn new(flow: &EnergyFlow, w: f32, h: f32) -> Self {
+    fn new(flow: &EnergyFlow, w: f32, h: f32, k: f32) -> Self {
+        let left = LEFT_X * k;
         let mid = h / 2.;
         let sources = match flow.sources.len() {
-            2 => vec![(LEFT_X, mid - h * 0.26), (LEFT_X, mid + h * 0.24)],
-            n => rows(n, h, 0.25, 0.75).into_iter().map(|y| (LEFT_X, y)).collect(),
+            2 => vec![(left, mid - h * 0.26), (left, mid + h * 0.24)],
+            n => rows(n, h, 0.25, 0.75).into_iter().map(|y| (left, y)).collect(),
         };
-        let hub_size = if flow.hubs.len() > 1 {
+        let (hw, hh) = if flow.hubs.len() > 1 {
             STACKED_HUB_SIZE
         } else {
             HUB_SIZE
@@ -294,7 +296,7 @@ impl Geometry {
             .into_iter()
             .map(|y| (w * 0.46, y))
             .collect();
-        let sink_x = w - SINK_WIDTH - 8.;
+        let sink_x = w - SINK_WIDTH * k - 8.;
         let sinks = rows(flow.sinks.len(), h, 0.12, 0.88)
             .into_iter()
             .map(|y| (sink_x, y))
@@ -302,7 +304,7 @@ impl Geometry {
         Self {
             sources,
             hubs,
-            hub_size,
+            hub_size: (hw * k, hh * k),
             sinks,
         }
     }
@@ -355,7 +357,8 @@ fn text(
         TextAlign::Right => at.x - line.width,
         TextAlign::Left => at.x,
     };
-    line.paint(point(x, at.y - LINE / 2.), LINE, TextAlign::Left, None, window, cx)
+    let height = theme(cx).scaled(LINE);
+    line.paint(point(x, at.y - height / 2.), height, TextAlign::Left, None, window, cx)
         .ok();
 }
 
@@ -384,13 +387,15 @@ impl EnergyFlow {
             secondary: t.text_secondary,
             box_fill: t.wash.opacity(0.07),
             box_line: t.wash.opacity(0.12),
-            caption: t.caption,
-            small: t.small_caption,
-            title: t.panel_title,
+            caption: t.body,
+            small: t.caption,
+            title: t.body,
             accent: t.orange,
         };
         let (ox, oy) = (f32::from(bounds.left()), f32::from(bounds.top()));
-        let g = Geometry::new(self, f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let k = t.scaled(1.) / px(1.);
+        let half = LINE * k / 2.;
+        let g = Geometry::new(self, f32::from(bounds.size.width), f32::from(bounds.size.height), k);
         let shift = |(x, y): (f32, f32)| (x + ox, y + oy);
 
         let conduits: Vec<(Conduit, &Link)> = self
@@ -474,7 +479,7 @@ impl EnergyFlow {
                         &ink.bold,
                         title.clone(),
                         (ink.caption, ink.text),
-                        p((left + 24., at.1 - 7.)),
+                        p((left + 24., at.1 - half)),
                         TextAlign::Left,
                     );
                     text(
@@ -483,7 +488,7 @@ impl EnergyFlow {
                         &ink.font,
                         hub.value.clone(),
                         (ink.small, ink.secondary),
-                        p((left + 24., at.1 + 8.)),
+                        p((left + 24., at.1 + half)),
                         TextAlign::Left,
                     );
                 }
@@ -500,14 +505,14 @@ impl EnergyFlow {
                 .corner_radii(px(4.)),
             );
             window.paint_quad(dot(p((at.0 + 8., at.1)), px(3.), ink.accent));
-            let name = clip(&sink.name, 20);
+            let name = clip(&sink.name, 18);
             text(
                 window,
                 cx,
                 &ink.bold,
                 name,
                 (ink.caption, ink.text),
-                p((at.0 + 23., at.1 - 7.)),
+                p((at.0 + 23., at.1 - half)),
                 TextAlign::Left,
             );
             text(
@@ -516,7 +521,7 @@ impl EnergyFlow {
                 &ink.font,
                 sink.detail.clone(),
                 (ink.small, ink.secondary),
-                p((at.0 + 23., at.1 + 8.)),
+                p((at.0 + 23., at.1 + half)),
                 TextAlign::Left,
             );
         }
@@ -622,7 +627,7 @@ fn battery_glyph(window: &mut Window, origin: (f32, f32), percent: f64, tint: Hs
 impl RenderOnce for EnergyFlow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let motion = window.use_keyed_state("energy-flow-motion", cx, |_, _| Motion::default());
-        div().w_full().h(HEIGHT).child(
+        div().w_full().h(rem_px(HEIGHT)).child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| self.paint(bounds, &motion, window, cx),

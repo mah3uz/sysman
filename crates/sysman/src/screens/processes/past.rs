@@ -388,7 +388,7 @@ impl Processes {
                 .child(Icon::new(IconName::Clock).small().text_color(t.ink(t.orange)))
                 .child(
                     div()
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .font_weight(t.weight_semibold)
                         .font_features(t.numbers.clone())
                         .child(said(title)),

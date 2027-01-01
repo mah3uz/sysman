@@ -31,10 +31,11 @@ use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::rows::{self, ListKey};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{self, State};
+use crate::ui::widgets::table;
 use crate::ui::widgets::text::{caption, footnote};
 use crate::ui::widgets::{hairline_bottom, hairline_right};
 
-const ROW: f32 = 30.;
+const ROW: f32 = table::ROW;
 const CRUMBS: usize = 5;
 
 pub(super) struct Row {
@@ -86,13 +87,13 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
                 .flex_row()
                 .items_center()
                 .gap(rem_px(8.))
-                .child(div().min_w_0().truncate().text_size(t.panel_title).child(of.name))
+                .child(div().min_w_0().truncate().text_size(t.body).child(of.name))
                 .children(of.mark),
         )
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_tertiary)
                 .child(of.note),
         )
@@ -184,7 +185,7 @@ pub(super) fn bubbles_side(chart: impl IntoElement, kinds: Vec<Option<Kind>>, cx
                 .justify_center()
                 .gap_x(rem_px(14.))
                 .gap_y(rem_px(2.))
-                .text_size(t.small_caption)
+                .text_size(t.body)
                 .text_color(t.text_secondary)
                 .children(names),
         )

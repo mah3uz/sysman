@@ -24,6 +24,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::now::{cases_changed, follow_cases};
 use crate::ui::places::Keep;
 use crate::ui::shell::Tab;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::layout;
@@ -417,11 +418,11 @@ impl Cases {
             .aria_label(said)
             .on_click(cx.listener(move |this, _, _, cx| this.select(Some(i), cx)))
             .child(row_mark(tone, t))
-            .child(cell(day, 56., cx))
+            .child(cell(day, 5. * BODY, cx))
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(name))
             .when(wide, |d| d.child(cell(what, 190., cx).truncate()))
-            .child(status(tone.colour(t), word).w(rem_px(112.)).flex_shrink_0())
+            .child(status(tone.colour(t), word).w(rem_px(10.25 * BODY)).flex_shrink_0())
             .test_support()
             .into_any_element()
     }

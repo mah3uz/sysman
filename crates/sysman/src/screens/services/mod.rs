@@ -42,6 +42,7 @@ use crate::ui::actions::{ClearUnitFailure, DisableUnit, EnableUnit, ReloadUnit, 
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::paused;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets;
 use crate::ui::widgets::hairline_bottom;
@@ -56,7 +57,7 @@ const DRAIN_EVERY: Duration = Duration::from_millis(250);
 const SELECTED_EVERY: Duration = Duration::from_secs(5);
 const RUNNING_EVERY: Duration = Duration::from_secs(30);
 const LANES: usize = 4;
-const LANE_LABELS: f32 = 220.;
+const LANE_LABELS: f32 = 18.75 * BODY;
 const TICK_ROOM: f32 = 60.;
 
 #[derive(Debug, Clone, Default, PartialEq)]

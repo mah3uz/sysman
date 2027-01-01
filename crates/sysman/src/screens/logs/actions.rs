@@ -299,13 +299,16 @@ impl Logs {
                             .flex()
                             .flex_col()
                             .child(div().font_weight(t.weight_semibold).child(format!("Restart {unit}?")))
-                            .child(div().text_size(t.small_caption).text_color(t.text_secondary).child(
-                                if target.user {
-                                    "Your user's service manager restarts it."
-                                } else {
-                                    "The system asks for your password first."
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .text_size(t.caption)
+                                    .text_color(t.text_secondary)
+                                    .child(if target.user {
+                                        "Your user's service manager restarts it."
+                                    } else {
+                                        "The system asks for your password first."
+                                    }),
+                            ),
                     )
                     .child(
                         Button::new("logs-restart-cancel")

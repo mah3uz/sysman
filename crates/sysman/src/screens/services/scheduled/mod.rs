@@ -560,7 +560,7 @@ impl Scheduled {
             .flex_row()
             .flex_wrap()
             .gap_x(rem_px(14.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .children(
                 marks

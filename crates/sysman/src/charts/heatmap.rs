@@ -6,10 +6,11 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 
+use crate::ui::theme::sizes::{SMALL_CAPTION, line};
 use crate::ui::theme::{rem_px, theme};
 
-const LABEL: f32 = 84.;
-const CELL: f32 = 12.;
+const LABEL: f32 = 8.5 * SMALL_CAPTION;
+const CELL: f32 = line(SMALL_CAPTION);
 const FAINTEST: f32 = 0.16;
 const SHADES: usize = 5;
 

@@ -30,6 +30,7 @@ use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::Groups;
+use crate::ui::theme::sizes::{AXIS, BODY};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::layout;
@@ -47,7 +48,7 @@ const CHART_BUCKETS: u32 = 120;
 const SEED_EVERY_S: f64 = 30.;
 const SENSOR_CHART_HEIGHT: f32 = 96.;
 const SENSOR_COLUMNS: usize = 4;
-const LABEL_WIDTH: f32 = 200.;
+const LABEL_WIDTH: f32 = 15.5 * BODY;
 const SENSOR_NOTE: &str = "Each chart is the hottest sensor of its domain over the last five minutes, live at the \
                            refresh cycle. Click a chart to watch every sensor behind it; Details lists each chip.";
 
@@ -508,13 +509,13 @@ impl Hardware {
                     .min_w(rem_px(180.))
                     .child(
                         div()
-                            .text_size(rem_px(17.))
+                            .text_size(t.page_title)
                             .font_weight(t.weight_semibold)
                             .child("Hardware"),
                     )
                     .child(
                         div()
-                            .text_size(rem_px(12.))
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -549,7 +550,7 @@ impl Hardware {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
                     .child(status),
@@ -612,7 +613,7 @@ impl Hardware {
             .aria_selected(self.selected == Selection::Overview)
             .child(div().w(rem_px(14.)))
             .child(Icon::new(IconName::LayoutDashboard).small().text_color(t.text))
-            .child(div().text_size(t.panel_title).child("Overview"))
+            .child(div().text_size(t.body).child("Overview"))
             .on_click(cx.listener(|this, _, _, cx| this.select(Selection::Overview, cx)))
             .test_support(),
         );
@@ -665,7 +666,7 @@ impl Hardware {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(t.panel_title)
+                            .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .child(c.title()),
                     )
@@ -694,7 +695,7 @@ impl Hardware {
                                     .flex_1()
                                     .child(
                                         div()
-                                            .text_size(rem_px(12.))
+                                            .text_size(t.body)
                                             .whitespace_nowrap()
                                             .overflow_hidden()
                                             .text_ellipsis()
@@ -702,7 +703,7 @@ impl Hardware {
                                     )
                                     .children(node.subtitle.clone().map(|s| {
                                         div()
-                                            .text_size(t.small_caption)
+                                            .text_size(t.caption)
                                             .text_color(t.text_secondary)
                                             .whitespace_nowrap()
                                             .overflow_hidden()
@@ -746,7 +747,7 @@ impl Hardware {
             .flex()
             .flex_row()
             .gap(px(4.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .child(crumb("Hardware".into(), Selection::Overview, false))
             .child(div().text_color(t.text_tertiary).child("›"))
             .child(crumb(c.title().into(), Selection::Category(c), only.is_none()));
@@ -804,14 +805,14 @@ impl Hardware {
                     .gap(px(4.))
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_size(rem_px(17.)).font_weight(t.weight_semibold).child(title))
-                    .children(subtitle.map(|s| div().text_size(rem_px(12.)).text_color(t.text_secondary).child(s)))
                     .child(
                         div()
-                            .text_size(t.small_caption)
-                            .text_color(t.text_tertiary)
-                            .child(summary),
-                    ),
+                            .text_size(t.page_title)
+                            .font_weight(t.weight_semibold)
+                            .child(title),
+                    )
+                    .children(subtitle.map(|s| div().text_size(t.caption).text_color(t.text_secondary).child(s)))
+                    .child(div().text_size(t.caption).text_color(t.text_tertiary).child(summary)),
             )
             .child(
                 Button::new("hw-copy")
@@ -844,7 +845,7 @@ impl Hardware {
                     .p(rem_px(10.))
                     .rounded(t.sub_radius)
                     .bg(gpui::hsla(0.14, 0.9, 0.5, 0.12))
-                    .text_size(rem_px(12.))
+                    .text_size(theme(cx).caption)
                     .text_color(t.text_secondary)
                     .child(Icon::new(IconName::Info).small())
                     .child(note)
@@ -852,7 +853,7 @@ impl Hardware {
             .when(nodes.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(rem_px(12.))
+                        .text_size(theme(cx).caption)
                         .text_color(t.text_secondary)
                         .child(if needle.is_empty() {
                             "Nothing reported for this section."
@@ -877,7 +878,7 @@ impl Hardware {
                             .gap(rem_px(8.))
                             .child(
                                 div()
-                                    .text_size(t.panel_title)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_semibold)
                                     .child(node.title.clone()),
                             )
@@ -899,7 +900,7 @@ impl Hardware {
 fn props_table(props: &[(String, String)], needle: &str, t: &Theme) -> impl IntoElement + use<> {
     if props.is_empty() {
         return div()
-            .text_size(rem_px(12.))
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .child("No details reported.");
     }
@@ -916,7 +917,7 @@ fn props_table(props: &[(String, String)], needle: &str, t: &Theme) -> impl Into
                 .px(rem_px(6.))
                 .py(px(3.))
                 .rounded(rem_px(5.))
-                .text_size(rem_px(12.))
+                .text_size(t.body)
                 .when(hit, |d| d.bg(gpui::hsla(0.14, 0.9, 0.5, 0.22)))
                 .child(
                     div()
@@ -958,7 +959,7 @@ fn facts(rows: Vec<(&str, Option<String>)>, label_width: f32, t: &Theme) -> impl
         .flex()
         .flex_col()
         .gap(rem_px(5.))
-        .text_size(rem_px(12.))
+        .text_size(t.body)
         .children(rows.into_iter().filter_map(|(label, value)| {
             let value = value?;
             Some(
@@ -990,7 +991,7 @@ fn capacity_bar(fraction: f64, tint: Hsla, height: f32, t: &Theme) -> impl IntoE
 
 fn pending(text: &str, t: &Theme) -> AnyElement {
     div()
-        .text_size(rem_px(12.))
+        .text_size(t.caption)
         .text_color(t.text_secondary)
         .child(text.to_owned())
         .into_any_element()
@@ -1028,7 +1029,7 @@ impl Hardware {
                     .flex_row()
                     .items_center()
                     .gap(px(3.))
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.ink(t.blue))
                     .hover(|d| d.opacity(0.75))
                     .child(Icon::new(IconName::ChevronRight).xsmall())
@@ -1160,13 +1161,8 @@ impl Hardware {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(div().text_size(rem_px(12.)).font_weight(t.weight_semibold).child(title))
-                        .child(
-                            div()
-                                .text_size(t.small_caption)
-                                .text_color(t.text_secondary)
-                                .child(subtitle),
-                        ),
+                        .child(div().text_size(t.body).font_weight(t.weight_semibold).child(title))
+                        .child(div().text_size(t.caption).text_color(t.text_secondary).child(subtitle)),
                 )
                 .child(
                     div()
@@ -1180,12 +1176,7 @@ impl Hardware {
                             )
                         })),
                 )
-                .child(
-                    div()
-                        .text_size(t.small_caption)
-                        .text_color(t.text_secondary)
-                        .child(label),
-                )
+                .child(div().text_size(t.caption).text_color(t.text_secondary).child(label))
         };
         let blocks: Vec<Div> = if groups.groups.is_empty() {
             let cores = cpu.topology.cores.unwrap_or(cpu.topology.threads) as usize;
@@ -1254,23 +1245,23 @@ impl Hardware {
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap(rem_px(8.))
+                        .gap_x(rem_px(8.))
                         .px(rem_px(12.))
                         .py(rem_px(8.))
                         .rounded(t.sub_radius)
                         .bg(t.blue.opacity(0.12))
                         .border_1()
                         .border_color(t.blue.opacity(0.35))
-                        .text_size(rem_px(12.))
+                        .text_size(theme(cx).body)
                         .child(Icon::new(IconName::Zap).small().text_color(t.ink(t.blue)))
                         .child(
                             div()
                                 .font_weight(t.weight_medium)
                                 .child(cpu.driver.clone().unwrap_or_else(|| "Frequency".into())),
                         )
-                        .child(div().flex_1())
-                        .child(div().text_color(t.text_secondary).child(strip_text)),
+                        .child(div().ml_auto().text_color(t.text_secondary).child(strip_text)),
                 )
                 .child(
                     div()
@@ -1278,7 +1269,7 @@ impl Hardware {
                         .flex_row()
                         .flex_wrap()
                         .gap(rem_px(12.))
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .children(
                             groups
@@ -1319,7 +1310,7 @@ impl Hardware {
                 .gap(rem_px(10.))
                 .child(
                     div()
-                        .text_size(rem_px(17.))
+                        .text_size(t.card_value)
                         .font_weight(t.weight_semibold)
                         .child(format!("{} GB", installed_gib(m.total_bytes))),
                 )
@@ -1329,12 +1320,11 @@ impl Hardware {
                     10.,
                     t,
                 ))
-                .child(
-                    div()
-                        .text_size(t.small_caption)
-                        .text_color(t.text_secondary)
-                        .child(format!("{} in use of {} usable", gib(used), gib(m.total_bytes))),
-                )
+                .child(div().text_size(t.caption).text_color(t.text_secondary).child(format!(
+                    "{} in use of {} usable",
+                    gib(used),
+                    gib(m.total_bytes)
+                )))
                 .child(facts(
                     vec![
                         (
@@ -1349,7 +1339,7 @@ impl Hardware {
                 ))
                 .child(
                     div()
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .text_color(t.text_tertiary)
                         .child("Module details need administrator access"),
                 ),
@@ -1390,7 +1380,7 @@ impl Hardware {
                             div()
                                 .flex()
                                 .flex_row()
-                                .text_size(rem_px(12.))
+                                .text_size(t.body)
                                 .child(
                                     div()
                                         .flex_1()
@@ -1399,7 +1389,7 @@ impl Hardware {
                                 )
                                 .child(
                                     div()
-                                        .text_size(t.small_caption)
+                                        .text_size(t.caption)
                                         .text_color(t.text_secondary)
                                         .child(gib(f.total_bytes)),
                                 ),
@@ -1412,7 +1402,7 @@ impl Hardware {
                         ))
                         .child(
                             div()
-                                .text_size(t.small_caption)
+                                .text_size(t.caption)
                                 .text_color(t.text_secondary)
                                 .child(format!("{} free", gib(f.avail_bytes))),
                         )
@@ -1479,7 +1469,7 @@ impl Hardware {
                         )
                         .child(
                             div()
-                                .text_size(rem_px(12.))
+                                .text_size(t.body)
                                 .font_weight(t.weight_medium)
                                 .whitespace_nowrap()
                                 .overflow_hidden()
@@ -1490,7 +1480,7 @@ impl Hardware {
                             div()
                                 .flex()
                                 .flex_col()
-                                .text_size(t.small_caption)
+                                .text_size(t.caption)
                                 .text_color(t.text_secondary)
                                 .font_features(t.numbers.clone())
                                 .when(d.width > 0, |c| c.child(format!("{} x {} pixels", d.width, d.height)))
@@ -1502,16 +1492,11 @@ impl Hardware {
                                     format!("{r:.2} Hz{size}")
                                 })),
                         )
-                        .child(
-                            div()
-                                .text_size(t.small_caption)
-                                .text_color(t.text_tertiary)
-                                .child(format!(
-                                    "{}, {}",
-                                    if d.builtin { "Built-in" } else { "External" },
-                                    d.connector
-                                )),
-                        )
+                        .child(div().text_size(t.caption).text_color(t.text_tertiary).child(format!(
+                            "{}, {}",
+                            if d.builtin { "Built-in" } else { "External" },
+                            d.connector
+                        )))
                 })),
         )
     }
@@ -1553,7 +1538,7 @@ impl Hardware {
                             .gap(px(4.))
                             .children(health.map(|h| {
                                 div()
-                                    .text_size(rem_px(12.))
+                                    .text_size(t.body)
                                     .font_weight(t.weight_medium)
                                     .child(format!("{h:.0}% of design capacity"))
                             }))
@@ -1597,7 +1582,7 @@ impl Hardware {
                 .gap(rem_px(10.))
                 .child(
                     div()
-                        .text_size(rem_px(12.))
+                        .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .child("No system battery: this computer runs on mains power."),
                 )
@@ -1611,7 +1596,7 @@ impl Hardware {
                             div()
                                 .flex()
                                 .flex_row()
-                                .text_size(rem_px(12.))
+                                .text_size(t.body)
                                 .child(div().flex_1().child(name))
                                 .child(
                                     div()
@@ -1763,12 +1748,12 @@ impl Hardware {
                     chart
                         .unit(Unit::Count)
                         .y(YScale::Fixed(0., hardware::fan_axis_top(peak)))
-                        .compact_axis(rem_px(34.).to_pixels(t.text_size.rem_size()), |v| format!("{v:.0}"))
+                        .compact_axis(rem_px(3.5 * AXIS), |v| format!("{v:.0}"))
                 } else {
                     chart
                         .unit(Unit::Celsius)
                         .y(YScale::Fixed(0., hardware::temp_axis_top(peak)))
-                        .compact_axis(rem_px(30.).to_pixels(t.text_size.rem_size()), |v| {
+                        .compact_axis(rem_px(3.25 * AXIS), |v| {
                             format!("{:.0}°", TempUnit::current().convert(v))
                         })
                 };
@@ -1789,7 +1774,7 @@ impl Hardware {
                         .flex_row()
                         .items_center()
                         .gap(rem_px(6.))
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .font_weight(t.weight_semibold)
                         .child(Icon::new(domain_icon(domain)).xsmall().text_color(t.text_secondary))
                         .child(
@@ -1825,7 +1810,7 @@ impl Hardware {
         }
         card.child(grid).child(
             div()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .child(SENSOR_NOTE),
         )
@@ -1851,7 +1836,7 @@ fn ring(fraction: Option<f64>, colour: Hsla, t: &Theme) -> impl IntoElement + us
         .flex()
         .items_center()
         .justify_center()
-        .text_size(rem_px(12.))
+        .text_size(t.body)
         .font_weight(t.weight_semibold)
         .font_features(t.numbers.clone())
         .child(
@@ -2021,7 +2006,7 @@ impl Render for SensorSheet {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(12.))
-                            .text_size(rem_px(12.))
+                            .text_size(t.body)
                             .child(
                                 div()
                                     .w(rem_px(200.))
@@ -2031,7 +2016,7 @@ impl Render for SensorSheet {
                                     .child(div().font_family(t.mono.clone()).child(s.label.clone()))
                                     .child(
                                         div()
-                                            .text_size(t.small_caption)
+                                            .text_size(t.caption)
                                             .text_color(t.text_tertiary)
                                             .child(s.chip.clone()),
                                     ),

@@ -13,6 +13,7 @@ use super::desk::{Going, Stopping};
 use super::model::{Line, NOT_MEASURED, cores_words, printed_text, why_words};
 use crate::charts::format::{bytes, span};
 use crate::data::find_files::shown;
+use crate::ui::theme::sizes::{CAPTION, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::panel::{caption_label, frame};
@@ -20,7 +21,7 @@ use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said, mono, pair};
 
 const OUTPUT: f32 = 170.;
-const LINE: f32 = 17.;
+const LINE: f32 = line(CAPTION) + 1.;
 const EDGE: f32 = 8.;
 const COMMAND: f32 = 66.;
 /// Keeps the place of a line that comes with the first reading.
@@ -39,7 +40,7 @@ pub(super) fn what(id: &'static str, command: &str, folder: &std::path::Path, cx
                 .max_h(rem_px(COMMAND))
                 .overflow_y_scroll()
                 .font_family(t.mono.clone())
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .child(crate::ui::widgets::text::said(command.to_owned())),
         )
         .child(caption_said(format!("In {}", shown(folder)), cx))
@@ -121,7 +122,7 @@ impl Measure {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(t.panel_title)
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child(crate::ui::widgets::text::said(which(going))),
             );

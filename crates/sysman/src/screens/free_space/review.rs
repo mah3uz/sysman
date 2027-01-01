@@ -202,13 +202,10 @@ pub(super) fn entry<const N: usize>(
     let told = told.collect::<Vec<_>>().join(". ").replace(".. ", ". ");
     let amount = amount.into_iter().enumerate().map(|(i, text)| match i {
         0 => div()
-            .text_size(t.caption)
+            .text_size(t.body)
             .when(N > 1, |d| d.font_weight(t.weight_semibold))
             .child(text),
-        _ => div()
-            .text_size(t.small_caption)
-            .text_color(t.text_secondary)
-            .child(text),
+        _ => div().text_size(t.caption).text_color(t.text_secondary).child(text),
     });
     div()
         .id(SharedString::from(id))
@@ -228,7 +225,7 @@ pub(super) fn entry<const N: usize>(
                 .flex()
                 .flex_col()
                 .gap(rem_px(3.))
-                .child(div().text_size(t.panel_title).font_weight(t.weight_medium).child(name))
+                .child(div().text_size(t.body).font_weight(t.weight_medium).child(name))
                 .children(lines.into_iter().map(|line| line.draw(t))),
         )
         .child(

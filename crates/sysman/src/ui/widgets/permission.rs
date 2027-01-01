@@ -120,7 +120,7 @@ pub fn stressed(tint: Hsla, text: impl Into<SharedString>, cx: &App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .font_weight(t.weight_medium)
                 .child(said(text)),
         )

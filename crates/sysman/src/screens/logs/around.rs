@@ -13,6 +13,7 @@ use super::runs::unit_shown;
 use super::{Inspected, Logs, model, with_fetcher};
 use crate::data::logs::time::{Offset, Stamp};
 use crate::data::logs::{Around, End, Index, NEAR_MAX, Reach, Row, Side, Stop, entry_hash};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::section;
 use crate::ui::widgets::mark::row_mark;
@@ -27,9 +28,9 @@ pub(super) const REACHES: [(Reach, &str); 4] = [
     (Reach::Within(10 * SECOND), "±10 s"),
     (Reach::Within(60 * SECOND), "±1 min"),
 ];
-const OFFSET_WIDTH: f32 = 58.;
-const CLOCK_OFFSET_WIDTH: f32 = 82.;
-const SOURCE_WIDTH: f32 = 78.;
+const OFFSET_WIDTH: f32 = 5.25 * BODY;
+const CLOCK_OFFSET_WIDTH: f32 = 7.5 * BODY;
+const SOURCE_WIDTH: f32 = 7.25 * BODY;
 const TIP_CHARS: usize = 1000;
 
 /// One entry near the selected one, measured from it.
@@ -345,7 +346,7 @@ impl Logs {
                     .h(rem_px(19.))
                     .px(rem_px(4.))
                     .rounded(rem_px(4.))
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .when(mine, |d| d.bg(t.row_selected))
                     .when(!mine, |d| {
                         press(d, name, t.blue)
@@ -376,7 +377,7 @@ impl Logs {
                     )
                     .child(
                         mono(first, cx)
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .flex_1()
                             .min_w_0()
                             .truncate()

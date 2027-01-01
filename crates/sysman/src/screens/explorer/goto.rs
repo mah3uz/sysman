@@ -230,7 +230,7 @@ impl Explorer {
                     .bg(t.control)
                     .border_1()
                     .border_color(t.control_border)
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .child(label)
                     .map(|d| match at {
                         Some(at) => stop(d, label, t.blue)
@@ -269,7 +269,7 @@ impl Explorer {
             .child(nav("goto-prev-month", IconName::ChevronLeft, earlier_month, -1))
             .child(
                 div()
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child(month.strftime("%B %Y").to_string()),
             )
@@ -307,7 +307,7 @@ impl Explorer {
                             .items_center()
                             .justify_center()
                             .rounded(rem_px(6.))
-                            .text_size(t.caption)
+                            .text_size(t.body)
                             .font_features(t.numbers.clone())
                             .child(day.day().to_string())
                             .when(day == today && !chosen, |d| {
@@ -383,12 +383,7 @@ impl Explorer {
                     .child(stepper("goto-plus", IconName::ChevronUp, 1)),
             )
             .when(!valid, |d| {
-                d.child(
-                    div()
-                        .text_size(t.small_caption)
-                        .text_color(t.ink(t.red))
-                        .child("Use HH:MM"),
-                )
+                d.child(div().text_size(t.caption).text_color(t.ink(t.red)).child("Use HH:MM"))
             });
 
         let target = goto.at().and_then(|at| timestamp(at, &tz));
@@ -440,7 +435,7 @@ impl Explorer {
             })
             .child(
                 div()
-                    .text_size(t.panel_title)
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child("Go to time"),
             )
@@ -455,7 +450,7 @@ impl Explorer {
                     .child(grid),
             )
             .child(time_row)
-            .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(note))
+            .child(div().text_size(t.caption).text_color(t.text_tertiary).child(note))
             .child(footer)
             .into_any_element()
     }

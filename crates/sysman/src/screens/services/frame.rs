@@ -13,6 +13,7 @@ use crate::data::prefs::prefs;
 use crate::screens::processes::InspectorPref;
 use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::shell::Tab;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::views;
 use crate::ui::widgets::inspector as panel;
 use crate::ui::widgets::layout;
@@ -21,7 +22,7 @@ use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Held, Rows, Table, selected_row};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
 
-const SIDEBAR: Widths = Widths::new(200., 176., 300.);
+const SIDEBAR: Widths = Widths::new(16.75 * BODY, 190., 320.);
 const INSPECTOR: Widths = Widths::new(372., 300., 600.);
 const INSPECTOR_KEY: &str = "services.inspector";
 

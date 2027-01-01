@@ -734,12 +734,12 @@ impl Insights {
                                 .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_size(t.panel_title)
+                                        .text_size(t.body)
                                         .child(format!("Pressure rose to {}", band_label(e.band))),
                                 )
                                 .child(
                                     div()
-                                        .text_size(t.small_caption)
+                                        .text_size(t.caption)
                                         .text_color(t.text_secondary)
                                         .font_features(t.numbers.clone())
                                         .child(format!(
@@ -756,10 +756,10 @@ impl Insights {
                                 .items_end()
                                 .gap(px(2.))
                                 .font_features(t.numbers.clone())
-                                .child(div().text_size(t.caption).child(clock(e.t, "%H:%M:%S")))
+                                .child(div().text_size(t.body).child(clock(e.t, "%H:%M:%S")))
                                 .child(
                                     div()
-                                        .text_size(t.small_caption)
+                                        .text_size(t.caption)
                                         .text_color(t.text_secondary)
                                         .child(format!("{} ago", short_duration((now - e.t).max(0.)))),
                                 ),
@@ -820,17 +820,12 @@ impl Insights {
                 .gap(px(1.))
                 .child(
                     div()
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .font_weight(t.weight_semibold)
                         .font_features(t.numbers.clone())
                         .child(value),
                 )
-                .child(
-                    div()
-                        .text_size(t.small_caption)
-                        .text_color(t.text_secondary)
-                        .child(label),
-                )
+                .child(div().text_size(t.caption).text_color(t.text_secondary).child(label))
         };
         div()
             .id(("growth", i))
@@ -863,7 +858,7 @@ impl Insights {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(t.panel_title)
+                            .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .child(g.comm.clone()),
                     )
@@ -1012,7 +1007,7 @@ impl Insights {
                     .w(rem_px(22.))
                     .flex_shrink_0()
                     .text_right()
-                    .text_size(t.panel_title)
+                    .text_size(t.body)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
                     .child(format!("{}", i + 1)),
@@ -1040,7 +1035,7 @@ impl Insights {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(t.panel_title)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_medium)
                                     .child(c.comm.clone()),
                             )
@@ -1051,7 +1046,7 @@ impl Insights {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(t.panel_title)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_semibold)
                                     .font_features(t.numbers.clone())
                                     .child(primary(value(c, metric).unwrap_or(0.), metric)),
@@ -1060,7 +1055,7 @@ impl Insights {
                     .child(proportion(fraction, if growing { t.orange } else { t.blue }, cx))
                     .child(
                         div()
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .font_features(t.numbers.clone())
                             .child(caption_line(c, metric)),
@@ -1088,7 +1083,6 @@ impl Render for Insights {
         }
         let page_padding = t.page_padding;
         let error = self.error.clone();
-        let caption = t.caption;
         let secondary = t.text_secondary;
         let happening = self.happening(cx).into_any_element();
         let pressure = self.pressure_section(cx).into_any_element();
@@ -1108,7 +1102,7 @@ impl Render for Insights {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(6.))
-                            .text_size(caption)
+                            .text_size(theme(cx).caption)
                             .text_color(secondary)
                             .child(Icon::new(IconName::Database).xsmall())
                             .child(format!("{error}. Showing live data only where possible.")),

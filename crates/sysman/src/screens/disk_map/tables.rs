@@ -13,11 +13,9 @@ use crate::charts::format::bytes;
 use crate::data::diskmap::{Kind, ROOT, Tree};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::table;
 
 pub(super) const ROW_LIMIT: usize = 200;
-/// The list rows' text and height.
-pub(super) const ROW_TEXT: f32 = 14.;
-pub(super) const ROW_H: f32 = 30.;
 
 pub(super) const AGE_CHOICES: [(&str, i64); 3] = [("Over 6 months", 182), ("Over 1 year", 365), ("Over 2 years", 730)];
 pub(super) const SIZE_CHOICES: [(&str, u64); 3] =
@@ -216,7 +214,7 @@ impl DiskMap {
             .gap(rem_px(10.))
             .px(rem_px(16.))
             .py(rem_px(7.))
-            .text_size(t.panel_title)
+            .text_size(t.body)
             .font_weight(t.weight_semibold)
             .child(widths(self.header_cell(Col::Name, "Name", cx), Col::Name))
             .child(widths(self.header_cell(Col::Size, "Size", cx), Col::Size))
@@ -241,9 +239,9 @@ impl DiskMap {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(10.))
-                .h(rem_px(ROW_H))
+                .h(rem_px(table::ROW))
                 .px(rem_px(16.))
-                .text_size(rem_px(ROW_TEXT))
+                .text_size(t.table)
                 .when(i % 2 == 1, |d| d.bg(t.text.opacity(0.025)))
                 .when(selected == Some(id), |d| d.bg(t.selection))
                 .hover(|d| d.bg(t.card_hover))
@@ -385,7 +383,7 @@ impl DiskMap {
                         .flex_row()
                         .items_center()
                         .gap(rem_px(8.))
-                        .text_size(rem_px(ROW_TEXT))
+                        .text_size(t.table)
                         .child(swatch(color, 10.))
                         .child(div().flex_1().child(kind.label()))
                         .child(div().font_features(t.numbers.clone()).child(bytes(b as f64))),
@@ -401,7 +399,7 @@ impl DiskMap {
                 )
                 .child(
                     div()
-                        .text_size(t.panel_title - px(1.))
+                        .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .font_features(t.numbers.clone())
                         .child(format!(

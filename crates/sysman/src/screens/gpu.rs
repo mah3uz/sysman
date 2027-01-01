@@ -23,9 +23,10 @@ use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::cpu_colour;
 use crate::screens::processes::Icons;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::app_icon::app_icon;
-use crate::ui::widgets::card::card;
+use crate::ui::widgets::card::{card, value_row};
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
@@ -525,25 +526,6 @@ impl Gpu {
     }
 }
 
-fn value_row(value: String, detail: Option<String>, cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_row()
-        .items_baseline()
-        .gap(rem_px(6.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(t.card_value)
-                .font_weight(t.weight_semibold)
-                .font_features(t.numbers.clone())
-                .child(value),
-        )
-        .child(div().flex_1())
-        .children(detail.map(|d| caption(d, cx).min_w_0().truncate().font_features(t.numbers.clone())))
-}
-
 fn readout(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElement {
     let t = theme(cx);
     div()
@@ -614,7 +596,7 @@ impl Gpu {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(t.panel_title)
+                            .text_size(t.page_title)
                             .font_weight(t.weight_semibold)
                             .child(self.pci.as_deref().map_or("GPU".into(), name)),
                     )
@@ -1037,13 +1019,13 @@ impl Gpu {
                                     .flex_row()
                                     .items_center()
                                     .gap(rem_px(8.))
-                                    .text_size(t.caption)
+                                    .text_size(t.body)
                                     .font_features(t.numbers.clone())
                                     .child(div().w(rem_px(24.)).flex_shrink_0().child(state.to_owned()))
                                     .child(div().flex_1().child(proportion(share, t.blue, cx)))
                                     .child(
                                         div()
-                                            .w(rem_px(34.))
+                                            .w(rem_px(3.25 * BODY))
                                             .flex()
                                             .justify_end()
                                             .text_color(t.text_secondary)
@@ -1118,7 +1100,7 @@ impl Gpu {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(7.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(div().flex_shrink_0().size(rem_px(9.)).rounded(px(2.)).bg(c.colour(t)))
                 .child(div().flex_shrink_0().child(c.label()))
                 .child(div().flex_1())
@@ -1175,7 +1157,7 @@ impl Gpu {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .font_weight(t.weight_medium)
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -1191,7 +1173,7 @@ impl Gpu {
                                 .font_features(t.numbers.clone())
                                 .child(
                                     div()
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .font_weight(t.weight_medium)
                                         .child(p.util_pct.map_or("–".into(), |u| format!("{u:.0}%"))),
                                 )

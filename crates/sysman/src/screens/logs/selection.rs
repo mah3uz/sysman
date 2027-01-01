@@ -9,6 +9,7 @@ use super::list::{priority_label, priority_tone};
 use super::model::{self, Item, thousands};
 use super::{Chosen, Logs, only};
 use crate::data::logs::time::elapsed;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::inspector::{fact, facts_card, inspector, section, sections, title};
@@ -277,7 +278,7 @@ impl Logs {
                         .flex_wrap()
                         .gap_x(rem_px(12.))
                         .gap_y(rem_px(4.))
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .children(levels),
                 )
                 .child(fact("Lasts", elapsed(s.last_us.saturating_sub(s.first_us)), LABEL, cx))
@@ -289,7 +290,7 @@ impl Logs {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(8.))
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .child(div().flex_1().min_w_0().truncate().child(model::plain(name)))
                     .child(item_count(thousands(*n), cx))
             };
@@ -313,7 +314,7 @@ impl Logs {
     }
 }
 
-const LABEL: f32 = 60.;
+const LABEL: f32 = 5.5 * BODY;
 
 #[cfg(test)]
 mod tests {

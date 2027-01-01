@@ -1035,7 +1035,7 @@ fn stat_row(label: &'static str, value: String, cx: &App) -> impl IntoElement {
         .flex()
         .flex_row()
         .justify_between()
-        .text_size(t.small_caption)
+        .text_size(t.body)
         .child(div().text_color(t.text_secondary).child(label))
         .child(div().font_features(t.numbers.clone()).child(value))
 }
@@ -1097,7 +1097,7 @@ impl Explorer {
                     .items_center()
                     .gap(rem_px(7.))
                     .mr(rem_px(6.))
-                    .text_size(t.panel_title)
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child(Icon::new(IconName::Activity).size_4().text_color(t.text_secondary))
                     .child("Explorer"),
@@ -1331,7 +1331,7 @@ impl Explorer {
                     .px(rem_px(12.))
                     .pt(rem_px(4.))
                     .pb(rem_px(12.))
-                    .text_size(rem_px(12.))
+                    .text_size(t.body)
                     .flex()
                     .flex_col()
                     .gap(rem_px(14.))
@@ -1366,7 +1366,7 @@ impl Explorer {
             .child(
                 div()
                     .px(rem_px(12.))
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .child(format!("Compared: {} of {MAX_PROCESSES}", self.selected.len())),
             )
@@ -1391,7 +1391,7 @@ impl Explorer {
                                         .flex_row()
                                         .items_center()
                                         .gap(rem_px(6.))
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .child(dot(Hue::PROCESSES[s.slot].color(t), 7.))
                                         .child(div().flex_1().min_w_0().truncate().child(s.label()))
                                         .child(did_button(s))
@@ -1415,7 +1415,7 @@ impl Explorer {
                                         .pl(rem_px(13.))
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(t.small_caption)
+                                        .text_size(t.caption)
                                         .text_color(t.text_secondary)
                                         .child(why.clone())
                                         .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
@@ -1472,18 +1472,18 @@ impl Explorer {
                                             .flex_row()
                                             .items_center()
                                             .gap(rem_px(6.))
-                                            .text_size(rem_px(12.))
+                                            .text_size(theme(cx).body)
                                             .child(program_icon(p, &icons))
                                             .child(div().min_w_0().truncate().child(p.comm.clone())),
                                     )
                                     .child(
                                         div()
-                                            .text_size(t.small_caption)
+                                            .text_size(t.caption)
                                             .text_color(t.text_secondary)
                                             .font_features(t.numbers.clone())
                                             .child(format!("PID {}", thousands(p.pid))),
                                     )
-                                    .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(seen)),
+                                    .child(div().text_size(t.caption).text_color(t.text_tertiary).child(seen)),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_proc(proc.clone(), cx)))
                             .test_support()
@@ -1511,7 +1511,7 @@ impl Explorer {
             .gap(rem_px(8.))
             .h(HEADER_HEIGHT)
             .px(rem_px(14.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .font_features(t.numbers.clone())
             .map(|d| hairline_bottom(d, t))
             .child(range_text(from, to))
@@ -1584,13 +1584,13 @@ impl Explorer {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(rem_px(12.))
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child(def.title),
             )
             .child(
                 div()
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .child(if is_process { "Processes" } else { "Machine" }),
             )
@@ -1735,7 +1735,7 @@ impl Explorer {
             .gap_x(rem_px(12.))
             .gap_y(px(2.))
             .pl(rem_px(2.))
-            .text_size(t.small_caption)
+            .text_size(t.body)
             .font_weight(t.weight_medium)
             .children(legend.into_iter().map(|(color, label)| {
                 div()
@@ -1766,7 +1766,7 @@ impl Explorer {
             model::columns(centre / window.rem_size() * 16., self.grid)
         };
         let tile_width = f32::from(centre) / columns as f32;
-        let plot_width = tile_width - f32::from(TILE_PAD_X) * 2. - f32::from(GUTTER);
+        let plot_width = tile_width - f32::from(TILE_PAD_X) * 2. - f32::from(GUTTER.to_pixels(window.rem_size()));
         let height = match (self.focused.is_some(), columns) {
             (true, _) => px(420.),
             (false, 1) => LIST_CHART_HEIGHT,
@@ -1921,7 +1921,7 @@ impl Explorer {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(t.caption)
+                            .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .child(if pinned { "Pinned time" } else { "At cursor" }),
                     )
@@ -1945,7 +1945,7 @@ impl Explorer {
             )
             .child(
                 div()
-                    .text_size(rem_px(12.))
+                    .text_size(t.body)
                     .font_features(t.numbers.clone())
                     .child(clock(at, "%-d %b %Y at %H:%M:%S")),
             )
@@ -2007,7 +2007,7 @@ impl Explorer {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(6.))
-                            .text_size(rem_px(12.))
+                            .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .child(dot(color, 7.))
                             .child(div().flex_1().min_w_0().truncate().child(line.label.clone()))
@@ -2023,7 +2023,7 @@ impl Explorer {
                                     .on_click(move |_, _, cx| settings::open_new_alert(series.clone(), cx))
                             })),
                     )
-                    .child(div().text_size(t.small_caption).text_color(t.text_secondary).child(
+                    .child(div().text_size(t.caption).text_color(t.text_secondary).child(
                         if width > MACHINE_INTERVAL_S {
                             format!("Average over {}", model::span_label(width as i64))
                         } else {
@@ -2039,7 +2039,7 @@ impl Explorer {
                     )
                     .children(bucket.map(|b| {
                         div()
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .font_features(t.numbers.clone())
                             .child(clock(b.t as f64, "%H:%M:%S"))
@@ -2072,52 +2072,49 @@ impl Explorer {
                     .flex_col()
                     .flex_1()
                     .gap(px(2.))
+                    .child(div().text_size(t.caption).text_color(t.text_secondary).child(label))
                     .child(
                         div()
-                            .text_size(t.small_caption)
-                            .text_color(t.text_secondary)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_size(rem_px(12.))
+                            .text_size(theme(cx).body)
                             .font_features(t.numbers.clone())
                             .child(value.map_or("–".into(), |v| def.unit.format(v))),
                     )
             };
-            col =
-                col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rem_px(5.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem_px(6.))
-                                .text_size(rem_px(12.))
-                                .font_weight(t.weight_semibold)
-                                .child(dot(line.hue.color(t), 7.))
-                                .child(line.label.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(rem_px(6.))
-                                .child(cell("Average", s.map(|s| s.average)))
-                                .child(cell("Minimum", s.map(|s| s.minimum)))
-                                .child(cell("Maximum", s.map(|s| s.maximum))),
-                        )
-                        .child(div().text_size(t.small_caption).text_color(t.text_secondary).child(
-                            match line.samples {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem_px(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(rem_px(6.))
+                            .text_size(theme(cx).body)
+                            .font_weight(t.weight_semibold)
+                            .child(dot(line.hue.color(t), 7.))
+                            .child(line.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(rem_px(6.))
+                            .child(cell("Average", s.map(|s| s.average)))
+                            .child(cell("Minimum", s.map(|s| s.minimum)))
+                            .child(cell("Maximum", s.map(|s| s.maximum))),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.caption)
+                            .text_color(t.text_secondary)
+                            .child(match line.samples {
                                 Some(n) => format!("{} recorded samples", thousands(n)),
                                 None => "–".into(),
-                            },
-                        )),
-                );
+                            }),
+                    ),
+            );
         }
         col
     }
@@ -2131,23 +2128,18 @@ impl Explorer {
             .flex()
             .flex_col()
             .gap(rem_px(8.))
+            .child(div().text_size(t.body).font_features(t.numbers.clone()).child(format!(
+                "{} at {}",
+                if self.pin.get().is_some() {
+                    "Pinned"
+                } else {
+                    "Window end"
+                },
+                clock(at, "%-d %b %H:%M:%S")
+            )))
             .child(
                 div()
-                    .text_size(rem_px(12.))
-                    .font_features(t.numbers.clone())
-                    .child(format!(
-                        "{} at {}",
-                        if self.pin.get().is_some() {
-                            "Pinned"
-                        } else {
-                            "Window end"
-                        },
-                        clock(at, "%-d %b %H:%M:%S")
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .child("Busiest processes by CPU in the newest reading at or before this time."),
             )
@@ -2180,7 +2172,7 @@ impl Explorer {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(rem_px(12.))
+                                    .text_size(t.body)
                                     .font_weight(t.weight_medium)
                                     .child(p.comm.clone()),
                             )
@@ -2209,7 +2201,7 @@ impl Explorer {
                             .flex()
                             .flex_row()
                             .gap(rem_px(8.))
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .font_features(t.numbers.clone())
                             .child(div().flex_1().child(format!("PID {}", thousands(p.pid))))
@@ -2218,7 +2210,7 @@ impl Explorer {
                     )
                     .child(
                         div()
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.text_tertiary)
                             .child(clock(point.t as f64, "%H:%M:%S")),
                     )
@@ -2304,7 +2296,7 @@ impl Explorer {
             )
             .children(captured.map(|c| {
                 div()
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .child(format!("Reported by the collector {c}"))
             }))
@@ -2339,7 +2331,7 @@ impl Explorer {
             .gap(rem_px(12.))
             .h(STATUS_HEIGHT)
             .px(rem_px(14.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .font_features(t.numbers.clone())
             .map(|d| hairline_top(d, t))

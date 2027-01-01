@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
+use crate::ui::theme::sizes::{self, CAPTION};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
@@ -250,7 +251,7 @@ pub fn line(n: usize, line: &Line, cx: &App) -> AnyElement {
         .flex()
         .flex_row()
         .gap(rem_px(8.))
-        .line_height(rem_px(18.))
+        .line_height(rem_px(sizes::line(CAPTION) + 2.))
         .when(!numbers && line.kind != Kind::Alone, |d| {
             d.px(rem_px(6.)).rounded(t.sub_radius)
         })

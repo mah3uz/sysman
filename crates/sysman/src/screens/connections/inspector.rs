@@ -22,6 +22,7 @@ use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate, refresh_interval};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::app_icon;
@@ -32,7 +33,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::text::caption;
 
-pub(super) const LABEL: f32 = 76.;
+pub(super) const LABEL: f32 = 7. * BODY;
 const CHART_HEIGHT: f32 = 110.;
 const LISTED: usize = 40;
 
@@ -440,7 +441,7 @@ impl Connections {
             .flex()
             .flex_row()
             .gap(rem_px(10.))
-            .text_size(t.small_caption)
+            .text_size(t.body)
             .text_color(t.text_secondary)
             .child(status(t.green, "Down"))
             .child(status(t.red, "Up"));
@@ -462,7 +463,7 @@ impl Connections {
         Some(match why {
             None => section.child(caption("Reading…", cx)),
             Some(why) => section
-                .child(div().text_size(t.caption).child(why.sentence.clone()))
+                .child(div().text_size(t.body).child(why.sentence.clone()))
                 .children(why.facts.iter().map(|f| caption(f.clone(), cx))),
         })
     }
@@ -618,7 +619,7 @@ fn peer(id: (&'static str, usize), remote: String, value: String, here: bool, cx
         .flex()
         .flex_row()
         .gap(rem_px(8.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .font_features(t.numbers.clone())
         .when(here, |d| d.font_weight(t.weight_semibold))
         .hover(|d| d.text_color(t.ink(t.blue)))

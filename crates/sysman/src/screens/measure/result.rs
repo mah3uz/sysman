@@ -316,7 +316,7 @@ fn runs(outcome: &Outcome, kept: &Kept, cx: &gpui::App) -> Div {
             .flex_row()
             .items_baseline()
             .gap(rem_px(5.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .font_features(t.numbers.clone())
             .child(div().text_color(t.text_secondary).child(label))
             .child(div().font_weight(t.weight_semibold).child(time(us)))

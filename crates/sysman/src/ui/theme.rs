@@ -11,6 +11,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::prefs::prefs;
 
+/// Every text size of the app, changed only here: the other text sizes and all that holds text follow from these.
+pub mod sizes {
+    pub const FIGURE: f32 = 34.;
+    pub const LARGE: f32 = 22.;
+    pub const PAGE_TITLE: f32 = 17.;
+    pub const CARD_VALUE: f32 = 17.;
+    pub const PANEL_TITLE: f32 = 15.;
+    pub const TABLE: f32 = 14.;
+    pub const BODY: f32 = 13.;
+    pub const CAPTION: f32 = 12.;
+    pub const SMALL_CAPTION: f32 = 11.;
+    pub const CARD_LABEL: f32 = 11.;
+    pub const AXIS: f32 = 11.;
+
+    /// The height of one line of text of this size, where lines stand close.
+    pub const fn line(size: f32) -> f32 {
+        (size * 1.3).round()
+    }
+}
+
 /// How large and heavy text is drawn; the whole layout scales with it so its proportions hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +61,11 @@ impl TextSize {
             Self::Bold => px(17.25),
             Self::Bigger => px(18.4),
         }
+    }
+
+    /// What is `v` at [`TextSize::Regular`].
+    fn scaled(self, v: f32) -> Pixels {
+        self.rem_size() * (v / 16.)
     }
 
     /// Added to every font weight.
@@ -164,12 +189,22 @@ pub struct Theme {
     pub mono: SharedString,
     /// Tabular digits, for every number so columns and live values do not jitter.
     pub numbers: FontFeatures,
+    /// The one number a screen is about.
     pub figure: Pixels,
-    pub panel_title: Pixels,
-    pub card_label: Pixels,
+    /// What a page of details is about, and figures that stand alone in a panel.
+    pub large: Pixels,
+    pub page_title: Pixels,
     pub card_value: Pixels,
+    pub panel_title: Pixels,
+    /// Rows of tables and of lists that look like one.
+    pub table: Pixels,
+    /// Rows of facts, sidebar items, legends and sentences to be read.
+    pub body: Pixels,
+    /// Explanations, notes and the second line under a name.
     pub caption: Pixels,
+    /// Counts, badges and small headings.
     pub small_caption: Pixels,
+    pub card_label: Pixels,
     pub axis: Pixels,
 
     pub page_padding: Pixels,
@@ -269,6 +304,11 @@ impl Theme {
             .max_w(self.rail_max_width + gutters)
     }
 
+    /// For what is painted, which has no rems: `v` at the text size in use.
+    pub fn scaled(&self, v: f32) -> Pixels {
+        self.text_size.scaled(v)
+    }
+
     pub fn dark() -> Self {
         Self::dark_at(TextSize::Regular)
     }
@@ -282,8 +322,7 @@ impl Theme {
 
     /// Sizes are written at the regular text size and scaled with the root rem size.
     pub fn dark_at(text_size: TextSize) -> Self {
-        let scale = text_size.rem_size() / px(16.);
-        let sz = |v: f32| px(v * scale);
+        let sz = |v: f32| text_size.scaled(v);
         let weight = |w: FontWeight| FontWeight((w.0 + text_size.weight_step()).min(900.));
         Self {
             mode: ThemeMode::Dark,
@@ -329,19 +368,23 @@ impl Theme {
             font: system_fonts().0.clone(),
             mono: system_fonts().1.clone(),
             numbers: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
-            figure: sz(34.),
-            panel_title: sz(13.),
-            card_label: sz(10.),
-            card_value: sz(15.),
-            caption: sz(11.),
-            small_caption: sz(10.),
-            axis: sz(9.),
+            figure: sz(sizes::FIGURE),
+            large: sz(sizes::LARGE),
+            page_title: sz(sizes::PAGE_TITLE),
+            card_value: sz(sizes::CARD_VALUE),
+            panel_title: sz(sizes::PANEL_TITLE),
+            table: sz(sizes::TABLE),
+            body: sz(sizes::BODY),
+            caption: sz(sizes::CAPTION),
+            small_caption: sz(sizes::SMALL_CAPTION),
+            card_label: sz(sizes::CARD_LABEL),
+            axis: sz(sizes::AXIS),
 
             page_padding: sz(20.),
             gap: sz(16.),
             panel_padding: sz(16.),
             card_padding_y: sz(11.),
-            card_padding_x: sz(13.),
+            card_padding_x: sz(12.),
             rail_width: sz(300.),
             rail_max_width: sz(440.),
 
@@ -532,13 +575,17 @@ fn color_scheme(value: u32) -> Option<ThemeMode> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use regex::Regex;
+
     use super::*;
     use crate::data::prefs::Prefs;
 
     #[test]
     fn each_text_size_scales_the_layout_with_the_text() {
         let regular = Theme::dark_at(TextSize::Regular);
-        assert_eq!(regular.caption, px(11.), "regular is the design as drawn");
+        assert_eq!(regular.caption, px(12.), "regular is the design as drawn");
         let bigger = Theme::dark_at(TextSize::Bigger);
         assert!(
             (bigger.caption / regular.caption - 1.15).abs() < 0.01,
@@ -550,7 +597,7 @@ mod tests {
             "padding grows with the text so proportions hold"
         );
         assert_eq!(
-            rem_px(11.).to_pixels(TextSize::Bigger.rem_size()),
+            rem_px(12.).to_pixels(TextSize::Bigger.rem_size()),
             bigger.caption,
             "rem sizes and tokens agree"
         );
@@ -558,6 +605,119 @@ mod tests {
             bigger.hairline_width, regular.hairline_width,
             "a hairline stays a hairline"
         );
+    }
+
+    fn roles(t: &Theme) -> Vec<Pixels> {
+        vec![
+            t.axis,
+            t.caption,
+            t.body,
+            t.table,
+            t.panel_title,
+            t.card_value,
+            t.large,
+            t.figure,
+            t.card_label,
+            t.small_caption,
+            t.page_title,
+        ]
+    }
+
+    #[test]
+    fn no_text_is_too_small_to_read_and_what_matters_more_is_larger() {
+        let all = roles(&Theme::dark_at(TextSize::Regular));
+        assert!(all.iter().all(|size| *size >= px(11.)), "{all:?}");
+        assert!(all[..8].is_sorted_by(|a, b| a < b), "{all:?}");
+    }
+
+    #[test]
+    fn every_text_size_keeps_the_proportions_of_the_first() {
+        let regular = roles(&Theme::dark_at(TextSize::Regular));
+        for size in TextSize::ALL {
+            let factor = size.rem_size() / TextSize::Regular.rem_size();
+            for theme in [Theme::dark_at(size), Theme::light_at(size)] {
+                for (now, first) in roles(&theme).into_iter().zip(&regular) {
+                    assert!(
+                        (now / *first - factor).abs() < 0.001,
+                        "{size:?}: {first:?} became {now:?}"
+                    );
+                }
+                assert!((theme.scaled(10.) - rem_px(10.).to_pixels(size.rem_size())).abs() < px(0.001));
+            }
+        }
+    }
+
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("ui/theme.rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// Where `code` gives a text a size that is not one of the theme's.
+    fn by_hand(code: &str) -> Vec<&str> {
+        let roles: Vec<_> = Regex::new(r"pub const (\w+): f32")
+            .unwrap()
+            .captures_iter(include_str!("theme.rs").split("impl TextSize").next().unwrap())
+            .map(|c| c[1].to_lowercase())
+            .collect();
+        let roles = roles.join("|");
+        let role = Regex::new(&format!(r"\.({roles})\b")).unwrap();
+        let number = Regex::new(r"\d|\b[A-Z][A-Z_]+\b|[-+*/]").unwrap();
+        let given = Regex::new(r"\.text_size\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)").unwrap();
+        let others = [
+            r"\.text_(xs|sm|base|lg|xl|\dxl)\(\)".to_owned(),
+            r"\.line_height\((rem_px|px)\(\s*\d".to_owned(),
+            r"const \w*(TEXT|FONT)(_SIZE)?: (f32|Pixels|Rems) =".to_owned(),
+            format!(r"\bt\.({roles})\s*[-+*/]\s*(px\()?\d"),
+        ];
+        let given = given.captures_iter(code).filter_map(|c| {
+            let size = c.get(1).unwrap().as_str();
+            (number.is_match(size) || !role.is_match(size)).then(|| c.get(0).unwrap().as_str())
+        });
+        let mut all: Vec<_> = given.collect();
+        for other in others {
+            all.extend(Regex::new(&other).unwrap().find_iter(code).map(|m| m.as_str()));
+        }
+        all
+    }
+
+    // one change in `sizes` has to reach all text, and a number written elsewhere would stay behind
+    #[test]
+    fn the_size_of_a_text_is_written_only_in_this_file() {
+        let wrong = [
+            "d.text_size(rem_px(12.))",
+            "d.text_size(px(12.))",
+            "d.text_size(ROW_TEXT)",
+            "d.text_size(size)",
+            "d.text_size(t.body - px(1.))",
+            "d.text_sm()",
+            "d.line_height(rem_px(16.))",
+            "const TAB_FONT: Rems = rem_px(13.);",
+            "let small = t.body - px(1.);",
+        ];
+        for code in wrong {
+            assert!(!by_hand(code).is_empty(), "{code} is let through");
+        }
+        for code in [
+            "d.text_size(theme(cx).body)",
+            "d.text_size(if big { t.large } else { t.body })",
+        ] {
+            assert!(by_hand(code).is_empty(), "{code} is refused");
+        }
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 100);
+        let mut found = Vec::new();
+        for file in files {
+            let code = std::fs::read_to_string(&file).unwrap();
+            found.extend(by_hand(&code).into_iter().map(|c| format!("{}: {c}", file.display())));
+        }
+        assert!(found.is_empty(), "use a size of the theme:\n{}", found.join("\n"));
     }
 
     #[test]

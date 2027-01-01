@@ -50,12 +50,12 @@ pub fn what_is_it(answer: Option<&About>, units: Option<String>, cx: &App) -> Di
             .children(
                 a.title
                     .clone()
-                    .map(|title| div().text_size(t.caption).font_weight(t.weight_semibold).child(title)),
+                    .map(|title| div().text_size(t.body).font_weight(t.weight_semibold).child(title)),
             )
             .children(a.package.clone().map(|p| footnote(format!("Package {p}"), cx)))
             .children(a.notes.iter().map(|n| footnote(n.clone(), cx)))
-            .child(div().text_size(t.caption).child(a.answer.clone()))
-            .children(units.map(|u| div().text_size(t.caption).child(u))),
+            .child(div().text_size(t.body).child(a.answer.clone()))
+            .children(units.map(|u| div().text_size(t.body).child(u))),
     };
     section(IconName::Info, "What is this, and do I need it?", cx).child(card)
 }

@@ -47,7 +47,7 @@ impl Label {
 }
 
 fn steps(r: f32, k: f32, t: &Theme) -> impl Iterator<Item = (f32, f32)> {
-    let [value, title, caption, small] = [t.card_value, t.panel_title, t.caption, t.small_caption].map(f32::from);
+    let [value, title, caption, small] = [t.card_value, t.body, t.caption, t.small_caption].map(f32::from);
     [
         (96., value, title),
         (56., title, caption),
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(halves("node_modules"), Some(("node_", "modules")));
         assert_eq!(halves("rootfs.img"), Some(("rootfs", ".img")));
         assert_eq!(halves(".cache"), None, "a hidden folder's dot belongs to its name");
-        assert_eq!(names(&made("captain-nemo", 36.)), ["captain-", "nemo"]);
+        assert_eq!(names(&made("captain-nemo", 40.)), ["captain-", "nemo"]);
         for r in 1..200 {
             for part in names(&made("incrementalcompilation", r as f32)) {
                 let cut = part.ends_with('…');

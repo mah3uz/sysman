@@ -36,7 +36,7 @@ pub fn chip(
         .pr(rem_px(3.))
         .rounded(rem_px(5.))
         .bg(fill)
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .child(content.min_w_0())
         .child(remove_button("remove", remove, cx).on_click(move |e, window, cx| {
             cx.stop_propagation();

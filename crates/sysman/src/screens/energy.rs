@@ -28,6 +28,7 @@ use crate::data::hardware::{Domain, domain_of};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::hairline;
@@ -1052,8 +1053,8 @@ fn reading_row(
         .flex_row()
         .items_center()
         .gap(rem_px(8.))
-        .h(rem_px(18.))
-        .text_size(t.caption)
+        .h(rem_px(line(BODY) + 3.))
+        .text_size(t.body)
         .child(
             div()
                 .flex_1()
@@ -1065,7 +1066,7 @@ fn reading_row(
         .child(div().w(rem_px(56.)).flex_shrink_0().children(spark))
         .child(
             div()
-                .w(rem_px(66.))
+                .w(rem_px(6. * BODY))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
@@ -1109,7 +1110,7 @@ impl Energy {
             .child(body)
             .child(
                 div()
-                    .text_size(theme(cx).small_caption)
+                    .text_size(theme(cx).caption)
                     .font_weight(theme(cx).weight_semibold)
                     .text_color(theme(cx).text_secondary)
                     .child(range.to_owned()),
@@ -1133,7 +1134,7 @@ impl Energy {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(t.panel_title)
+                            .text_size(t.page_title)
                             .font_weight(t.weight_semibold)
                             .child("Energy"),
                     )
@@ -1506,7 +1507,7 @@ impl Energy {
                     .child(
                         div()
                             .flex_grow_1()
-                            .text_size(t.caption)
+                            .text_size(t.body)
                             .font_weight(t.weight_medium)
                             .child(status),
                     )
@@ -1604,7 +1605,7 @@ impl Energy {
             .flex()
             .flex_row()
             .gap(rem_px(16.))
-            .text_size(t.small_caption)
+            .text_size(t.body)
             .text_color(t.text_secondary)
             .children(keys.into_iter().map(|(colour, name)| {
                 div()
@@ -1672,7 +1673,7 @@ impl Energy {
                             .child(Icon::new(a.glyph.icon()).small().text_color(t.text_secondary))
                             .child(
                                 div()
-                                    .text_size(t.caption)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_semibold)
                                     .truncate()
                                     .child(a.name.clone()),
@@ -1685,7 +1686,7 @@ impl Energy {
                             .items_center()
                             .gap(rem_px(6.))
                             .pl(rem_px(26.))
-                            .text_size(t.small_caption)
+                            .text_size(t.body)
                             .child(div().text_color(t.text_secondary).child("Charge"))
                             .child(div().flex_1())
                             .when(a.charging, |d| {
@@ -1702,7 +1703,7 @@ impl Energy {
                             )
                             .child(
                                 div()
-                                    .text_size(if a.percent.is_some() { t.card_value } else { t.caption })
+                                    .text_size(if a.percent.is_some() { t.panel_title } else { t.body })
                                     .font_weight(t.weight_semibold)
                                     .font_features(t.numbers.clone())
                                     .child(value),
@@ -1748,7 +1749,7 @@ impl Energy {
                     .gap(rem_px(6.))
                     .child(
                         div()
-                            .text_size(rem_px(22.))
+                            .text_size(t.large)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
                             .text_color(t.ink(colour))
@@ -1829,7 +1830,7 @@ impl Energy {
         let watts = |w: Option<f64>| w.map_or("–".into(), |w| format!("{w:.1} W"));
         let group = |label: String, cx: &App| {
             div()
-                .text_size(theme(cx).caption)
+                .text_size(theme(cx).body)
                 .font_weight(t.weight_semibold)
                 .truncate()
                 .child(label)

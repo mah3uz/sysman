@@ -15,6 +15,7 @@ use crate::charts::trend::{ChartState, TrendChart, YScale, nothing};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::Source;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::caption_label;
@@ -251,7 +252,7 @@ impl Sheet {
         let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let cell = |text: SharedString, color: Hsla| {
             div()
-                .w(rem_px(96.))
+                .w(rem_px(8.5 * BODY))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
@@ -295,7 +296,7 @@ impl Sheet {
         div()
             .flex()
             .flex_col()
-            .text_size(t.caption)
+            .text_size(t.body)
             .child(header)
             .child(div().h(t.hairline_width).bg(t.hairline))
             .children(rows)

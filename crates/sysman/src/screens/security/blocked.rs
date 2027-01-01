@@ -12,13 +12,14 @@ use crate::data::connections::Network;
 use crate::data::security::blocked::{APPARMOR, FIREWALL, OTHERS, SELINUX, SENDERS_MOST, STRAY};
 use crate::data::security::{Book, Field, Group, Outcome, Part, Short, Text};
 use crate::screens::logs::toolbar::JOIN_GROUP;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::{action, actions, copyable, fact, facts_card, section, sections, state_line};
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::{State, banner, command, state};
 use crate::ui::widgets::text::{caption, key_value};
 
-const LABEL: f32 = 76.;
+const LABEL: f32 = 7. * BODY;
 const SOURCES: usize = 10;
 const ALL_COLS: f32 = 900.;
 const BY_TOO: f32 = 660.;

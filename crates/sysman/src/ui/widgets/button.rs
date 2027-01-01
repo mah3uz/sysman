@@ -37,5 +37,5 @@ pub fn labelled(button: Button, label: impl Into<SharedString>, cx: &App) -> But
     let label = label.into();
     button
         .accessibility_label(label.clone())
-        .child(div().text_size(theme(cx).panel_title).child(label))
+        .child(div().text_size(theme(cx).body).child(label))
 }

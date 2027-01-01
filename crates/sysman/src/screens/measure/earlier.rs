@@ -14,6 +14,7 @@ use crate::charts::format::{plural, span};
 use crate::data::find_files::shown;
 use crate::data::measure::Ended;
 use crate::data::measure::history::{Kept, compare};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::confirm::Confirm;
@@ -181,7 +182,7 @@ impl Measure {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(t.panel_title)
+                            .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .child(said(took)),
                     )
@@ -245,7 +246,7 @@ impl Measure {
                 .flex_col()
                 .child(
                     div()
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .font_weight(t.weight_semibold)
                         .child(said(when(kept.id, &now))),
                 )
@@ -258,16 +259,9 @@ impl Measure {
                     cx,
                 ))
         };
-        let row = || {
-            div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(rem_px(14.))
-                .text_size(t.caption)
-        };
-        let label = || div().w(rem_px(112.)).flex_shrink_0();
-        let change = || div().w(rem_px(130.)).flex_shrink_0();
+        let row = || div().flex().flex_row().items_start().gap(rem_px(14.)).text_size(t.body);
+        let label = || div().w(rem_px(10.25 * BODY)).flex_shrink_0();
+        let change = || div().w(rem_px(11.75 * BODY)).flex_shrink_0();
         let rows = beside(before, after, &found.differences).into_iter().map(|line| {
             let Beside {
                 what,

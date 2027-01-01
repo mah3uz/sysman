@@ -28,6 +28,7 @@ use crate::data::logs::current_boot_id;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::fold::fold;
@@ -49,7 +50,7 @@ const LOW: f32 = 600.;
 const NARROW: f32 = 420.;
 const TICK_ROOM: f32 = 70.;
 /// The room beside the bar of the start where no column of the list has bars to line up with.
-const LABEL: f32 = 120.;
+const LABEL: f32 = 10.75 * BODY;
 const EDGE: f32 = 20.;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -620,7 +621,7 @@ fn colours(of: impl IntoIterator<Item = (Hsla, String)>, cx: &App) -> Div {
         .flex_row()
         .flex_wrap()
         .gap_x(rem_px(14.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .text_color(t.text_secondary)
         .font_features(t.numbers.clone())
         .children(of.into_iter().map(|(colour, word)| status(colour, word)))

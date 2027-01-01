@@ -58,12 +58,7 @@ fn words(bold: String, rest: String, cx: &App) -> impl IntoElement + use<> {
         .flex_col()
         .gap(rem_px(1.))
         .font_features(t.numbers.clone())
-        .child(
-            div()
-                .text_size(t.panel_title)
-                .font_weight(t.weight_semibold)
-                .child(bold),
-        )
+        .child(div().text_size(t.body).font_weight(t.weight_semibold).child(bold))
         .when(!rest.is_empty(), |d| d.child(footnote(rest, cx)))
         .test_support()
 }

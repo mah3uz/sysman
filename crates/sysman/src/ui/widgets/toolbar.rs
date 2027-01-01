@@ -46,7 +46,7 @@ pub fn status_bar(cx: &App) -> Div {
             .gap(rem_px(14.))
             .h(rem_px(STATUS_HEIGHT))
             .px(rem_px(14.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .font_features(t.numbers.clone()),
         t,

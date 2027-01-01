@@ -14,12 +14,13 @@ use super::facets::{COUNTING, Value, Values, count};
 use super::list::priority_label;
 use super::model::{self, thousands};
 use crate::data::logs::{Field, JOURNAL, Part, Query, level_name, now_us, time, tokens, written};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::popover::{dropdown, option};
 use crate::ui::widgets::text::caption;
 
 const MOST: usize = 10;
-const NAME_WIDTH: f32 = 64.;
+const NAME_WIDTH: f32 = 6. * BODY;
 /// The keys a plain word is looked for in.
 const LOOKED_IN: [Field; 3] = [Field::App, Field::Unit, Field::User];
 

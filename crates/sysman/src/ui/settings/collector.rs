@@ -17,7 +17,7 @@ use sysman_config::modules::{MODULES, Module};
 use sysman_config::{Connections, General, Retention};
 use toml_edit::{Item, Value};
 
-use super::{ROW_LABEL, error_row, footnote, group, group_title, revealed, row};
+use super::{error_row, footnote, group, group_title, revealed, row};
 use crate::charts::format::bytes;
 use crate::data::history::{History, db_path};
 use crate::data::live::Live;
@@ -426,7 +426,7 @@ impl CollectorForm {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(div().flex_1().text_size(t.panel_title).child(label))
+                    .child(div().flex_1().text_size(t.body).child(label))
                     .children(known),
             )
             .child(
@@ -544,7 +544,7 @@ impl CollectorForm {
             .and_then(Item::as_integer)
             .unwrap_or(c.max_mb.into());
         let stored = div()
-            .text_size(rem_px(ROW_LABEL))
+            .text_size(theme(cx).body)
             .text_color(theme(cx).text_secondary)
             .child(stored_label(self.connections_stored, limit));
         let connections = vec![

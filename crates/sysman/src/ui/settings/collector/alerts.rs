@@ -25,6 +25,7 @@ use crate::data::hardware::module;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Live};
 use crate::data::test_alert::{TIMEOUT, test_alert};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hint::helper_hint;
@@ -351,7 +352,7 @@ impl CollectorForm {
             ),
             Test::Sent => Some(
                 div()
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .text_color(t.ink(t.green))
                     .child(said("Sent"))
                     .into_any_element(),
@@ -576,7 +577,7 @@ impl CollectorForm {
                     .child(
                         div()
                             .truncate()
-                            .text_size(t.panel_title)
+                            .text_size(t.body)
                             .child(said(SharedString::from(&rule.name))),
                     )
                     .child(
@@ -598,7 +599,7 @@ impl CollectorForm {
                     .items_end()
                     .gap(px(2.))
                     .font_features(t.numbers.clone())
-                    .child(div().text_size(t.panel_title).child(said(rule.condition())))
+                    .child(div().text_size(t.body).child(said(rule.condition())))
                     .child(
                         div()
                             .text_size(t.caption)
@@ -653,9 +654,9 @@ impl CollectorForm {
         let t = theme(cx);
         let label = |text: &'static str| {
             div()
-                .w(rem_px(70.))
+                .w(rem_px(5.5 * BODY))
                 .flex_shrink_0()
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .child(text)
         };
         let line = || {
@@ -687,9 +688,9 @@ impl CollectorForm {
             .child(label("Alert when"))
             .child(side)
             .child(field(&editor.limit, 110., "Limit"))
-            .child(div().text_size(t.panel_title).child("for"))
+            .child(div().text_size(t.body).child("for"))
             .child(field(&editor.hold, 64., "Seconds"))
-            .child(div().text_size(t.panel_title).child("seconds"))
+            .child(div().text_size(t.body).child("seconds"))
             .into_any_element();
         let name = line().child(label("Name")).child(field(&editor.name, 404., "Name"));
         let path = line()
@@ -769,7 +770,7 @@ fn detail_row(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(t.panel_title).child(said(title)))
+                .child(div().text_size(t.body).child(said(title)))
                 .child(
                     div()
                         .text_size(t.caption)

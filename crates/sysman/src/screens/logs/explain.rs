@@ -40,13 +40,13 @@ impl Logs {
     pub(super) fn explanation(&self, x: &Explanation, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let subject = div()
-            .text_size(t.caption)
+            .text_size(t.body)
             .font_weight(t.weight_medium)
             .child(x.subject.clone());
         let by = (!x.by.is_empty()).then(|| caption(format!("Written by {} for messages of this kind.", x.by), cx));
         let more = (!x.documentation.is_empty()).then(|| {
             mono(x.documentation.clone(), cx)
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
         });
         section(IconName::Info, "Explanation", cx)

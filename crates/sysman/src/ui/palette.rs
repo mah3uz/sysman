@@ -24,6 +24,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::looks::Looks as _;
 use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::app_icon::{self, card};
@@ -39,7 +40,7 @@ use sources::{Entry, Go, Kind, Source};
 const CARD: f32 = 16.;
 const WIDTH: f32 = 680.;
 const HEIGHT: f32 = 460.;
-const WORD: f32 = 74.;
+const WORD: f32 = 6.75 * BODY;
 const PAGE: isize = 12;
 
 struct Palette {

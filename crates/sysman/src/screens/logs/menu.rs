@@ -6,9 +6,10 @@ use gpui_kit_assets::IconName;
 
 use super::{Logs, chips, line_key, model};
 use crate::data::logs::Part;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 
-const NAME_WIDTH: f32 = 74.;
+const NAME_WIDTH: f32 = 6.75 * BODY;
 const VALUE_WIDTH: f32 = 300.;
 const NO_SESSION: &str = "4294967295";
 
@@ -227,7 +228,7 @@ fn named_value(c: &Choice, cx: &App) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_row()
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(
             div()
                 .flex_shrink_0()

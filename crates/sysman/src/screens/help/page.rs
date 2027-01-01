@@ -11,12 +11,13 @@ use super::assistant::Talking;
 use super::{COLUMN, Help, Question, earlier, question};
 use crate::data::assist::{Body, CardState};
 use crate::data::logs::now_us;
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::text::{body_said, caption_said};
 
-const WHO: f32 = 64.;
-const LINE: f32 = 21.;
+const WHO: f32 = 5.75 * BODY;
+const LINE: f32 = line(BODY) + 4.;
 const OVERDRAW: f32 = 400.;
 /// A long text is drawn in pieces, so that only what is in sight is laid out.
 const PIECE: usize = 2000;

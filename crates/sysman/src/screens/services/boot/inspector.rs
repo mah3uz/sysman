@@ -100,7 +100,7 @@ impl Boot {
                     .when(!rows.chain.is_empty() || u.length_us.is_none(), |d| {
                         d.child(state_line(colour, word, noun(&name), String::new(), cx))
                     })
-                    .child(div().text_size(t.caption).child(sentence(&u, &axis)))
+                    .child(div().text_size(t.body).child(sentence(&u, &axis)))
                     .child(self.buttons(&u)),
             )
             .child(facts)

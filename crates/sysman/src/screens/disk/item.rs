@@ -52,7 +52,7 @@ pub(crate) fn told(name: SharedString, facts: String, below: impl IntoElement, c
                         .flex_shrink_0()
                         .max_w(relative(0.5))
                         .truncate()
-                        .text_size(t.panel_title)
+                        .text_size(t.body)
                         .font_weight(t.weight_semibold)
                         .child(name),
                 )

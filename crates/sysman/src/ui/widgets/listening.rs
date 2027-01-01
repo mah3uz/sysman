@@ -43,7 +43,7 @@ pub fn socket(kind: impl Into<SharedString>, address: impl Into<SharedString>, n
         .flex_row()
         .items_baseline()
         .gap(rem_px(8.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(
             div()
                 .min_w(rem_px(30.))

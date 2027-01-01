@@ -16,6 +16,7 @@ use crate::screens::processes::unit_logs_query;
 use crate::screens::services::{came_of, verb_label};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::answer::headline_of;
@@ -34,7 +35,7 @@ use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};
 use crate::ui::widgets::text::{body_said, caption_said, footnote_said};
 
-const FACT_LABEL: f32 = 130.;
+const FACT_LABEL: f32 = 11.75 * BODY;
 pub(super) const WHY: &str = "Why sysman thinks so";
 pub(super) const FROM_LOG: &str = "From the log";
 pub(super) const AROUND: &str = "Around that time in the log";

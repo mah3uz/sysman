@@ -9,13 +9,17 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable, Size};
 use gpui_kit_assets::IconName;
 
+use crate::ui::theme::sizes::{TABLE, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows;
 
 pub const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
 const LEAD_PAD: f32 = 12.;
-const TEXT: f32 = 14.;
+/// Columns are as wide as their words are at this text size, and follow the text from there.
+const FITTED_AT: f32 = 14.;
+/// A row of a table or of a list that looks like one.
+pub const ROW: f32 = line(TABLE) + 12.;
 const INDENT: f32 = 14.;
 const GONE: f32 = 0.4;
 
@@ -28,6 +32,10 @@ pub trait Col: Copy + PartialEq + 'static {
 
     fn share(self) -> f32 {
         0.
+    }
+
+    fn least(self) -> f32 {
+        self.width() * TABLE / FITTED_AT
     }
 
     fn numeric(self) -> bool {
@@ -203,7 +211,7 @@ pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) ->
     div()
         .flex_1()
         .min_h_0()
-        .text_size(rem_px(TEXT))
+        .text_size(theme(cx).table)
         .font_features(theme(cx).numbers.clone())
         // so the list's keys reach the screen after a row is clicked
         .on_any_mouse_down(move |_, window, cx| keys.focus(window, cx))
@@ -211,7 +219,8 @@ pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) ->
             DataTable::new(state)
                 .stripe(true)
                 .bordered(false)
-                .with_size(Size::Small),
+                // its named sizes bring their own text size
+                .with_size(Size::Size(theme(cx).scaled(ROW))),
         )
 }
 
@@ -222,7 +231,7 @@ pub fn fitting<C: Col>(all: &[C], needed: &[C], least: usize, room: f32) -> Vec<
         .iter()
         .enumerate()
         .take_while(|(i, c)| {
-            left -= c.width();
+            left -= c.least();
             *i < least || left >= 0.
         })
         .map(|(_, c)| *c)
@@ -234,17 +243,17 @@ pub fn widths<C: Col>(cols: &[C], total: f32, scale: f32) -> Vec<f32> {
     let mut held: Vec<bool> = cols.iter().map(|c| c.share() == 0.).collect();
     loop {
         let (kept, free): (Vec<_>, Vec<_>) = cols.iter().zip(&held).partition(|(_, held)| **held);
-        let spare = (total - kept.iter().map(|(c, _)| c.width() * scale).sum::<f32>()).max(0.);
+        let spare = (total - kept.iter().map(|(c, _)| c.least() * scale).sum::<f32>()).max(0.);
         let shares: f32 = free.iter().map(|(c, _)| c.share()).sum();
         let width = |c: &C| spare * (c.share() / shares);
         // a column held at its least leaves less for the others
-        match (0..cols.len()).find(|&i| !held[i] && width(&cols[i]) < cols[i].width() * scale) {
+        match (0..cols.len()).find(|&i| !held[i] && width(&cols[i]) < cols[i].least() * scale) {
             Some(i) => held[i] = true,
             None => {
                 return cols
                     .iter()
                     .zip(&held)
-                    .map(|(c, held)| if *held { c.width() * scale } else { width(c).floor() })
+                    .map(|(c, held)| if *held { c.least() * scale } else { width(c).floor() })
                     .collect();
             }
         }
@@ -356,7 +365,7 @@ impl<R: Rows> TableDelegate for Table<R> {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let col = self.cols[col_ix];
-        let width = self.widths.get(col_ix).copied().unwrap_or_else(|| col.width());
+        let width = self.widths.get(col_ix).copied().unwrap_or_else(|| col.least());
         // cells pad themselves, so the whole header cell takes the click
         Column::new(col.key(), col.label()).width(px(width)).p_0()
     }
@@ -385,7 +394,7 @@ impl<R: Rows> TableDelegate for Table<R> {
             .when(col.leads(), |d| d.pl(rem_px(LEAD_PAD)))
             .when(col.numeric(), |d| d.justify_end())
             .cursor_pointer()
-            .text_size(rem_px(TEXT - 1.))
+            .text_size(t.body)
             .font_weight(t.weight_semibold)
             .text_color(t.text)
             .child(

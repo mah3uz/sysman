@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollAnchor,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, ScrollAnchor,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
     px,
 };
@@ -41,6 +41,7 @@ use crate::ui::ask;
 use crate::ui::context::Link;
 use crate::ui::context::{self, Subject};
 use crate::ui::shell::{Paused, Tab, navigate, paused};
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
@@ -60,7 +61,7 @@ const RELOAD_S: f64 = 60.;
 const CHART_HEIGHT: f32 = 170.;
 const RAIL_CHART_HEIGHT: f32 = 100.;
 const ADAPTER_CHART_HEIGHT: f32 = 120.;
-const HEADER_VALUE: Rems = rem_px(17.);
+
 const PREFIX: &str = "/net/interfaces/";
 const TOP_APPS: usize = 8;
 const PER_APP_HINT: &str = "The kernel counts traffic per process only for an eBPF program, which needs the \
@@ -414,7 +415,7 @@ fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) 
                 .child(Icon::new(arrow).small().text_color(t.ink(color)))
                 .child(
                     div()
-                        .text_size(HEADER_VALUE)
+                        .text_size(t.card_value)
                         .font_weight(t.weight_semibold)
                         .font_features(t.numbers.clone())
                         .child(value),
@@ -529,7 +530,7 @@ impl Network {
                     .children(views::switch(Tab::Network, cx))
                     .child(div().text_size(t.caption).text_color(t.text_secondary).child(summary))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.small_caption).text_color(t.ink(t.orange)).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(big_rate(
@@ -615,7 +616,7 @@ impl Network {
             let icons = Icons::index(cx);
             let rate_cell = |arrow: IconName, color: Hsla, bps: Option<u64>| {
                 div()
-                    .w(rem_px(96.))
+                    .w(rem_px(8. * BODY))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -629,7 +630,7 @@ impl Network {
                             .child(rate(bps)),
                     )
             };
-            let row = || div().h(rem_px(18.)).flex_shrink_0();
+            let row = || div().h(rem_px(line(BODY) + 3.)).flex_shrink_0();
             // Every slot is drawn even when empty, so the panels below stay put as apps come and go.
             let empty = TOP_APPS.saturating_sub(top.len().max(1));
             let first = top.is_empty().then(|| {
@@ -641,7 +642,7 @@ impl Network {
                 .flex()
                 .flex_col()
                 .gap(rem_px(6.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .children(first)
                 .children(top.into_iter().enumerate().map(|(i, p)| {
                     let (tab, link) = context::app_connections(&p.comm, (p.pid, p.start_time));
@@ -738,10 +739,10 @@ impl Network {
                 .flex()
                 .flex_row()
                 .gap(rem_px(10.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(
                     div()
-                        .w(rem_px(34.))
+                        .w(rem_px(3.25 * BODY))
                         .flex_shrink_0()
                         .text_color(t.text_tertiary)
                         .child(label),
@@ -783,7 +784,7 @@ impl Network {
             .flex_col()
             .items_end()
             .gap(px(2.))
-            .text_size(t.panel_title)
+            .text_size(t.body)
             .font_weight(t.weight_medium)
             .font_features(t.numbers.clone())
             .child(arrow_value(IconName::ArrowDown, t.green, rate(live.map(|l| l.rx_bps))))
@@ -791,7 +792,7 @@ impl Network {
             .when_some(live, |d, l| {
                 d.child(
                     div()
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .font_weight(t.weight_body)
                         .text_color(t.text_tertiary)
                         .child(format!(
@@ -804,7 +805,7 @@ impl Network {
             .when_some(signal, |d, dbm| {
                 d.child(
                     div()
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .font_weight(t.weight_body)
                         .text_color(t.text_secondary)
                         .child(format!("{dbm:.0} dBm · {}", signal_quality(dbm))),
@@ -862,13 +863,13 @@ impl Network {
                             .gap(rem_px(7.))
                             .child(
                                 div()
-                                    .text_size(t.panel_title)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_semibold)
                                     .child(a.name.to_owned()),
                             )
                             .child(
                                 div()
-                                    .text_size(t.small_caption)
+                                    .text_size(t.caption)
                                     .text_color(t.text_secondary)
                                     .child(a.kind.label()),
                             )
@@ -1061,7 +1062,7 @@ impl Network {
                         .flex_col()
                         .gap(px(2.))
                         .child(caption_label(label, cx))
-                        .child(div().text_size(t.caption).font_features(t.numbers.clone()).child(value))
+                        .child(div().text_size(t.body).font_features(t.numbers.clone()).child(value))
                 })),
         )
         .child(
@@ -1128,7 +1129,7 @@ impl Network {
             rows.into_iter().enumerate().map(|(i, row)| {
                 div()
                     .when(i + 1 < count, |d| d.border_b_1().border_color(t.hairline))
-                    .child(row.py(rem_px(6.)).text_size(t.panel_title))
+                    .child(row.py(rem_px(6.)).text_size(t.body))
             }),
         ))
     }

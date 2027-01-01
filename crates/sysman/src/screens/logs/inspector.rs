@@ -23,11 +23,12 @@ use super::menu::choice_menu;
 use super::toolbar::severity_colour;
 use super::{Inspected, Logs, actions, model};
 use crate::data::logs::time::elapsed;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::{inspector, section, sections, state_line};
 use crate::ui::widgets::text::{caption, mono};
 
-const KEY_WIDTH: f32 = 140.;
+const KEY_WIDTH: f32 = 12.5 * BODY;
 /// Every entry is sent a little before it is received; from here on the difference can matter.
 const LATE_US: u64 = 1000;
 
@@ -118,13 +119,7 @@ impl Logs {
         let message = match (inspected, &self.message) {
             (Some(_), Some(state)) => div()
                 .font_family(t.mono.clone())
-                .child(
-                    Textarea::new(state)
-                        .appearance(false)
-                        .small()
-                        .p_0()
-                        .text_size(rem_px(12.)),
-                )
+                .child(Textarea::new(state).appearance(false).small().p_0().text_size(t.body))
                 .into_any_element(),
             _ => div()
                 .flex()
@@ -236,7 +231,7 @@ impl Logs {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(t.caption)
+                            .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .line_clamp(3)
                             .child(self.card_title(card)),
@@ -248,7 +243,7 @@ impl Logs {
                     .child(
                         div()
                             .pt(px(2.))
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.ink(t.blue))
                             .child(if shown {
                                 "Showing its entries · click to show all".to_string()
@@ -294,22 +289,16 @@ impl Logs {
                 .gap(rem_px(10.))
                 .rounded(rem_px(4.))
                 .hover(|d| d.bg(t.card))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .child(
                     mono(k.clone(), cx)
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .w(rem_px(KEY_WIDTH))
                         .flex_shrink_0()
                         .truncate()
                         .text_color(t.text_secondary),
                 )
-                .child(
-                    mono(v.clone(), cx)
-                        .text_size(t.small_caption)
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                );
+                .child(mono(v.clone(), cx).text_size(t.caption).flex_1().min_w_0().truncate());
             match choice {
                 None => line.into_any_element(),
                 Some(c) => line

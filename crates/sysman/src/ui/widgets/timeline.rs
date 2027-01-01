@@ -12,6 +12,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::ui::theme::sizes::{AXIS, BODY, line};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
 use crate::ui::widgets::ring::ring;
@@ -22,7 +23,8 @@ const COLUMNS_HEIGHT: f32 = 76.;
 const COLUMN_MARK: f32 = 8.;
 const DOT: f32 = 4.;
 pub const COLUMN_MAX: f32 = 28.;
-pub const LANE: f32 = 17.;
+const TICK: f32 = 6. * AXIS;
+pub const LANE: f32 = line(BODY) + 1.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
 const REACH: f32 = 6.;
 const MARK_MIN: f32 = 3.;
@@ -410,7 +412,7 @@ pub fn span_line(
         .px(rem_px(4.))
         .py(px(2.))
         .rounded(rem_px(4.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .font_features(t.numbers.clone())
         .cursor_pointer()
         .map(|d| match selected {
@@ -445,15 +447,19 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .relative()
-        .h(rem_px(11.))
+        .h(rem_px(line(AXIS)))
+        .line_height(rem_px(line(AXIS)))
         .children(at.into_iter().map(|(f, label)| {
             div()
                 .absolute()
                 .left(relative(f))
                 .top_0()
-                .ml(rem_px(-32.))
-                .w(rem_px(64.))
-                .text_center()
+                .w(rem_px(TICK))
+                // the last one would reach past the edge
+                .map(|d| match f < 1. {
+                    true => d.ml(rem_px(-TICK / 2.)).text_center(),
+                    false => d.ml(rem_px(-TICK)).text_right(),
+                })
                 .text_size(t.axis)
                 .text_color(t.text_tertiary)
                 .font_features(t.numbers.clone())
@@ -569,7 +575,7 @@ pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<S
         .items_center()
         .gap(rem_px(6.))
         .pr(rem_px(10.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .child(
@@ -606,7 +612,7 @@ pub fn tip(i: usize, n: usize, cx: &App) -> Div {
         .bg(t.tooltip)
         .border_1()
         .border_color(t.hairline)
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .font_features(t.numbers.clone())
         .whitespace_nowrap()
 }

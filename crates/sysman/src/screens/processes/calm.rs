@@ -317,7 +317,7 @@ pub fn strip(calm: &Entity<Calm>, cx: &App) -> Option<Div> {
             .flex_row()
             .items_center()
             .gap(rem_px(8.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .child(status_said(mark.kind.colour(t), mark.kind.says(&mark.name)))
             .child(this.back(format!("calm-strip-{i}").into(), mark, calm))
     });
@@ -356,7 +356,7 @@ impl Render for Calm {
                 .flex()
                 .flex_col()
                 .gap(rem_px(2.))
-                .text_size(theme(cx).caption)
+                .text_size(theme(cx).body)
                 .child(status_said(
                     mark.kind.colour(theme(cx)),
                     format!("{}.", mark.kind.says(&mark.name)),

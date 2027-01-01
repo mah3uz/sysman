@@ -28,6 +28,7 @@ use crate::screens::logs::model::ticks;
 use crate::screens::processes::Icons;
 use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::shell::Tab;
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::app_icon::{self, who_icon};
@@ -51,13 +52,13 @@ use crate::ui::widgets::text::{caption, caption_said};
 use crate::ui::widgets::timeline::{self, brushable, chosen, tip};
 use crate::ui::widgets::toolbar::{inspector_button, status_bar, toolbar};
 
-const LABELS: f32 = 172.;
+const LABELS: f32 = 15.25 * BODY;
 const PAD: f32 = 14.;
 const LANE: f32 = 26.;
-const NOTE: f32 = 15.;
-const HEAD: f32 = 15.;
+const NOTE: f32 = line(BODY);
+const HEAD: f32 = line(BODY);
 const TIP: f32 = 380.;
-const FACT: f32 = 76.;
+const FACT: f32 = 7. * BODY;
 const HOURS_MOST: i64 = 48;
 const HOUR: i64 = 3600;
 const TIP_PARTS: usize = 1000;
@@ -278,7 +279,7 @@ impl Activity {
             .items_center()
             .gap(rem_px(6.))
             .rounded(rem_px(4.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .when(quiet, |d| d.text_color(t.text_secondary))
             .when(only, |d| d.bg(t.row_selected))
             .when(!only, |d| d.hover(|d| d.bg(t.card_hover)))
@@ -936,7 +937,7 @@ fn legend(cx: &App) -> Div {
         .flex_row()
         .flex_wrap()
         .gap_x(rem_px(12.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .text_color(t.text_secondary)
         .child(entry(mark(Shape::Dot), "One"))
         .child(entry(bar, "Several"))

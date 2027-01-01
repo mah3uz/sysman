@@ -14,6 +14,7 @@ use super::menu::{Choice, choice_menu};
 use super::model::{self, Level, Span, rough, thousands};
 use super::{BUCKETS, Item, LANE_BUCKETS, Logs, chips};
 use crate::data::logs::{Bucket, Field, PARTS, Part, bucket_span, now_us};
+use crate::ui::theme::sizes;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
@@ -33,7 +34,7 @@ const SPLITS: [Option<Field>; 5] = [
     Some(Field::User),
     Some(Field::Category),
 ];
-const AXIS: f32 = 34.;
+const AXIS: f32 = 4. * sizes::AXIS;
 pub(super) const ERRORS_LEAST: f32 = 3.;
 const UNLIT: f32 = 0.25;
 /// The room the list has once the count of its entries can be read beside the ranges; the sidebar has it too.
@@ -354,7 +355,7 @@ impl Logs {
             .flex_row()
             .items_center()
             .gap(rem_px(5.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .font_features(t.numbers.clone())
             .text_color(t.text_tertiary);
         let Some(window) = self.controls.window else {
@@ -667,7 +668,7 @@ impl Logs {
                 .ml(rem_px(AXIS - 4.))
                 .gap(rem_px(8.))
                 .overflow_hidden()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .font_features(t.numbers.clone())
                 .children(made),

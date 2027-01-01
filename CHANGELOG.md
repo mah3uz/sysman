@@ -48,6 +48,9 @@
   and Settings → Alerts can be used.
 - **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
 - **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
+- **Larger text:** labels, notes, side panels, card values and chart axes are easier to read, and nothing is smaller than
+  11 px. Bold and Bigger in Settings grow from there, now with side panels, charts and table rows.
+- **Settings:** the close button is in the corner of the dialog, no longer in line with the tabs.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
 - **Boot Time:** a start that did not finish, such as one cut short by a power loss, can be compared with.
 - **Logs:** without `systemd-coredump`, a start's "No problems found" also says that crash reports need it.

@@ -31,6 +31,7 @@ use crate::screens::disk_map::{modified_text, now_s};
 use crate::screens::processes::Icons;
 use crate::ui::looks::Looks as _;
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::{self, BODY, CAPTION};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::app_icon::{card, no_app_icon, room};
@@ -48,7 +49,7 @@ use crate::ui::widgets::{hairline_bottom, inspector, layout};
 const DETAILS: Widths = Widths::new(384., 320., 600.);
 const MINUTE: Duration = Duration::from_secs(60);
 const OVERDRAW: f32 = 400.;
-const ROW: f32 = 40.;
+const ROW: f32 = sizes::line(BODY) + sizes::line(CAPTION) + 7.;
 const TICK: f32 = 16.;
 const HOW: f32 = 222.;
 const HOW_NARROW: f32 = 200.;
@@ -591,7 +592,7 @@ impl FreeSpace {
                         .id("sum")
                         .role(Role::Label)
                         .aria_label(format!("{}: {} {unknown}", of.name, up_to(sum)))
-                        .child(div().text_size(t.small_caption).child("up to"))
+                        .child(div().text_size(t.caption).child("up to"))
                         .child(
                             div()
                                 .text_color(t.text)
@@ -662,13 +663,8 @@ impl FreeSpace {
                         .items_baseline()
                         .gap(rem_px(3.))
                         .font_features(t.numbers.clone())
-                        .child(
-                            div()
-                                .text_size(t.small_caption)
-                                .text_color(t.text_secondary)
-                                .child("up to"),
-                        )
-                        .child(div().text_size(t.panel_title).child(bytes(n as f64))),
+                        .child(div().text_size(t.caption).text_color(t.text_secondary).child("up to"))
+                        .child(div().text_size(t.body).child(bytes(n as f64))),
                 )
                 .child(
                     div().w_full().h(px(2.)).rounded_full().bg(t.text.opacity(0.08)).child(
@@ -718,7 +714,7 @@ impl FreeSpace {
                         .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .font_features(t.numbers.clone())
-                        .line_height(rem_px(15.))
+                        .line_height(rem_px(sizes::line(CAPTION)))
                         .truncate()
                         .children(age),
                 )
@@ -741,15 +737,15 @@ impl FreeSpace {
             .gap(rem_px(1.))
             .child(
                 div()
-                    .text_size(t.panel_title)
-                    .line_height(rem_px(17.))
+                    .text_size(t.body)
+                    .line_height(rem_px(sizes::line(BODY)))
                     .truncate()
                     .child(name),
             )
             .child(
                 div()
                     .text_size(t.caption)
-                    .line_height(rem_px(15.))
+                    .line_height(rem_px(sizes::line(CAPTION)))
                     .text_color(t.text_secondary)
                     .truncate()
                     .child(says),
@@ -838,7 +834,7 @@ impl FreeSpace {
                     .gap(rem_px(5.))
                     .pt(rem_px(1.))
                     .text_size(t.caption)
-                    .line_height(rem_px(16.))
+                    .line_height(rem_px(sizes::line(CAPTION)))
                     .text_color(ink)
                     .child(Icon::new(icon).size(rem_px(12.)).mt(rem_px(2.)).flex_shrink_0())
                     .child(div().min_w_0().child(text))

@@ -297,11 +297,7 @@ fn tried(i: usize, tried: &Tried, cx: &App) -> impl IntoElement + use<> {
         .gap(rem_px(4.))
         .child(wrote(tried.by.as_deref(), &tried.what, tried.at_us, cx))
         .children(tried.command.clone().map(|c| line.children(command(c, cx))))
-        .child(
-            div()
-                .text_size(t.small_caption)
-                .child(status_said(tone.colour(t), word)),
-        )
+        .child(div().text_size(t.caption).child(status_said(tone.colour(t), word)))
 }
 
 fn note(i: usize, note: &Note, cx: &App) -> impl IntoElement + use<> {

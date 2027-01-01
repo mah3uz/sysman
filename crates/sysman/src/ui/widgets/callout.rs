@@ -39,7 +39,7 @@ fn say(row: Div, icon: IconName, tint: Hsla, title: SharedString, detail: Shared
             .gap(px(3.))
             .child(
                 div()
-                    .text_size(t.panel_title)
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child(said(title)),
             )

@@ -27,6 +27,7 @@ use super::assistant::{Assistant, assistant};
 use crate::data::asks::{self, All, Head};
 use crate::data::logs::now_us;
 use crate::ui::settings;
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::confirm::Confirm;
@@ -40,7 +41,7 @@ use crate::ui::widgets::toolbar::search_field;
 const WIDTHS: Widths = Widths::new(260., 220., 420.);
 const PAUSE: Duration = Duration::from_millis(250);
 const DAY: f32 = 34.;
-const LINE: f32 = 24.;
+const LINE: f32 = line(BODY) + 7.;
 const EMPTY: &str = "What you ask is kept here, so that you can come back to it.";
 const OFF: &str = "New conversations are not kept.";
 
@@ -473,8 +474,9 @@ impl History {
                 .tooltip(move |window, cx| Tooltip::new(word).build(window, cx))
         });
         let (opens, points, menu) = (id.clone(), id.clone(), cx.entity().downgrade());
+        // while it is saved a conversation can be here twice, and two rows of one id share whether they are pointed at
         listed(
-            format!("history-{id}"),
+            format!("history-{i}-{id}"),
             title.clone(),
             is(&self.seen.shown),
             by_keys,

@@ -76,7 +76,7 @@ impl DiskMap {
             div()
                 .flex()
                 .flex_row()
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(div().flex_1().text_color(t.text_secondary).child(label))
                 .child(div().font_features(t.numbers.clone()).child(value))
         };
@@ -171,7 +171,7 @@ impl DiskMap {
                             .flex_1()
                             .min_w_0()
                             .font_family(t.mono.clone())
-                            .text_size(rem_px(12.))
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .child(path_text),
                     )
@@ -311,7 +311,7 @@ impl DiskMap {
                             ),
                     )
                     .when_some(refusal, |d, why| {
-                        d.child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(why))
+                        d.child(div().text_size(t.caption).text_color(t.text_tertiary).child(why))
                     }),
             )
             .children(self.who.clone())
@@ -347,7 +347,7 @@ impl DiskMap {
                                         .flex()
                                         .flex_row()
                                         .gap(rem_px(6.))
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .child(
                                             div()
                                                 .flex_1()

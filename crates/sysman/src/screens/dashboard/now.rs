@@ -8,6 +8,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::data::now::{Now, Verdict};
+use crate::ui::theme::sizes::{self, BODY};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
@@ -17,7 +18,7 @@ use crate::ui::widgets::popover::{PRESSING, popover};
 use crate::ui::widgets::text::{footnote, footnote_said, said};
 
 const HEIGHT: f32 = 36.;
-const LINE: f32 = 24.;
+const LINE: f32 = sizes::line(BODY) + 7.;
 /// Lines text up with that of a link, inside its padding and border.
 const INSET: f32 = 7.;
 
@@ -94,7 +95,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                 .items_center()
                 .gap(rem_px(8.))
                 .pl(rem_px(INSET))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(
                     Icon::new(icon)
                         .size_3p5()

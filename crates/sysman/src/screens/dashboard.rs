@@ -590,7 +590,7 @@ pub(crate) fn top_list(id: &'static str, rows: Vec<(&Process, String)>, empty: &
         .flex()
         .flex_col()
         .gap(rem_px(6.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .children(rows.into_iter().enumerate().map(|(i, (process, value))| {
             let (comm, instance) = (process.comm.clone(), (process.pid, process.start_time));
             div()
@@ -661,7 +661,7 @@ impl Dashboard {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(t.panel_title)
+                            .text_size(t.page_title)
                             .font_weight(t.weight_semibold)
                             .child(meta.and_then(|m| m.model.clone()).unwrap_or_else(|| "Processor".into())),
                     )
@@ -673,7 +673,7 @@ impl Dashboard {
                             .items_center()
                             .gap(rem_px(5.))
                             .mt(px(2.))
-                            .text_size(t.caption)
+                            .text_size(t.body)
                             .child(Icon::new(IconName::Clock).xsmall().text_color(t.text_secondary))
                             .child(div().text_color(t.text_secondary).child("Uptime"))
                             .child(
@@ -1101,7 +1101,7 @@ impl Dashboard {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(5.))
-                    .text_size(t.small_caption)
+                    .text_size(t.body)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
                     .child(div().size(rem_px(8.)).rounded(px(2.)).bg(*colour))

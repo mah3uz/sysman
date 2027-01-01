@@ -125,7 +125,7 @@ pub fn state_line(
         .flex_row()
         .items_center()
         .gap(rem_px(6.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .font_features(t.numbers.clone())
         .child(dot(colour, 7.))
         .child(
@@ -170,7 +170,7 @@ pub fn fact(label: impl Into<SharedString>, value: impl Into<SharedString>, labe
         .flex()
         .flex_row()
         .gap(rem_px(8.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(div().w(rem_px(label_width)).text_color(t.text_secondary).child(label))
         .child(div().flex_1().min_w_0().font_features(t.numbers.clone()).child(value));
     div().child(row)
@@ -249,7 +249,7 @@ pub fn outcome_box(cx: &App) -> Div {
         .py(rem_px(7.))
         .rounded(t.card_radius)
         .bg(t.card)
-        .text_size(t.caption)
+        .text_size(t.body)
 }
 
 pub fn outcome(outcome: Outcome, cx: &App) -> Div {

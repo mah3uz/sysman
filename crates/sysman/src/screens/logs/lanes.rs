@@ -15,6 +15,7 @@ use crate::charts::format::temperature;
 use crate::data::history::Bucket;
 use crate::data::logs::{BootEnd, bucket_span};
 use crate::data::marks;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
@@ -22,7 +23,7 @@ use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::timeline::{self, LANE, Lanes, brushable, lane_label, mark_at, mark_tip};
 
-const LABELS: f32 = 128.;
+const LABELS: f32 = 11.5 * BODY;
 const FLAGS: f32 = 15.;
 /// Between a boot rule and its label.
 const FLAG_MARGIN: f32 = 4.;
@@ -295,7 +296,7 @@ impl Logs {
             .flex_wrap()
             .items_center()
             .gap_x(rem_px(12.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .child(legend::item(legend::band(t.blue.opacity(0.3)), "CPU 0–100%"))
             .child(legend::item(legend::line(t.orange), temperatures))

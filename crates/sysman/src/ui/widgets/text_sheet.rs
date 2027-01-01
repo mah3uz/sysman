@@ -200,7 +200,7 @@ impl Render for TextSheet {
                             .small()
                             .p_0()
                             .h_full()
-                            .text_size(rem_px(12.)),
+                            .text_size(t.caption),
                     )
                     .child(field_ring(&self.state, rem_px(8.))),
                 Err(e) => d.text_size(t.caption).text_color(t.ink(t.red)).child(e.clone()),

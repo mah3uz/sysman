@@ -157,7 +157,7 @@ fn file(id: ElementId, file: &Opened, cx: &App) -> Stateful<Div> {
                 .flex_row()
                 .items_baseline()
                 .gap(rem_px(8.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(
                     div()
                         .flex_1()
@@ -218,7 +218,7 @@ pub fn program(
                         .flex_row()
                         .items_baseline()
                         .gap(rem_px(6.))
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .child(
                             div()
                                 .min_w_0()

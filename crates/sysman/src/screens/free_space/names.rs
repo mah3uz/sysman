@@ -12,9 +12,10 @@ use super::store::Store;
 use crate::data::find_files::shown;
 use crate::data::free_space::Thrown;
 use crate::data::free_space::clear::Ask;
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 
-const ROW: f32 = 22.;
+const ROW: f32 = line(BODY) + 5.;
 /// Where the words of an entry begin.
 const INSET: f32 = 41.;
 
@@ -85,7 +86,7 @@ fn one(i: usize, thrown: &Thrown, promised: bool, cx: &App) -> impl IntoElement 
         .flex_row()
         .items_center()
         .gap(rem_px(8.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().child(name))
         .child(
             div()
