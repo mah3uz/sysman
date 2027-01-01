@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use super::need::OLDEST_NODE;
@@ -136,27 +137,36 @@ fn claude() -> Value {
     } } })
 }
 
-/// The settings that it reads last.
+/// Settings that it reads after those of the user.
 const OPENCODE: &str = "OPENCODE_CONFIG_CONTENT";
 
-/// It has no mode that asks, and the last rule that fits wins. Questions about reading are answered here.
+/// It has no mode that asks, and a permission that asks would undo what the user denies. This policy does not.
 fn opencode(set: Option<&str>) -> String {
-    let rule = |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
+    let automatic = |resource: &str, effect: &str| json!({ "action": "experimental.tool.auto", "resource": resource, "effect": effect });
     let mut settings = set
-        .and_then(|set| serde_json::from_str::<Value>(set).ok())
+        .and_then(|set| serde_json::from_str::<Value>(&without_comments(set)).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    let mut rules = match settings["permissions"].take() {
-        Value::Array(rules) => rules,
+    let mut policies = match settings["policies"].take() {
+        Value::Array(policies) => policies,
         _ => vec![],
     };
-    rules.extend([
-        rule("*", "ask"),
-        rule("glob", "allow"),
-        rule("external_directory", "allow"),
+    policies.extend([
+        automatic("*", "deny"),
+        automatic("glob:*", "allow"),
+        automatic("external_directory:*", "allow"),
     ]);
-    settings["permissions"] = rules.into();
+    settings["policies"] = policies.into();
     settings.to_string()
+}
+
+/// OpenCode also takes JSON with comments and with a comma after the last of a list.
+fn without_comments(text: &str) -> String {
+    let drop = |text: &str, what: &str| {
+        let pattern = Regex::new(&format!(r#"("(?:\\.|[^"\\])*")|{what}"#)).expect("a constant");
+        pattern.replace_all(text, "$1$2").into_owned()
+    };
+    drop(&drop(text, r"//[^\n]*|/\*(?s:.*?)\*/"), r",(\s*[\]}])")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,17 +624,68 @@ mod tests {
             (goose.modes, goose.env["GOOSE_MODE"].as_str()),
             (vec!["approve".into()], "approve")
         );
-        let settings: Value = serde_json::from_str(&of("OpenCode").env[OPENCODE]).unwrap();
-        assert_eq!(asks(&settings), ["ask", "ask", "ask", "allow"]);
+        let settings = of("OpenCode").env[OPENCODE].clone();
+        for (action, effect) in [("shell", "ask"), ("read", "ask"), ("edit", "ask"), ("glob", "allow")] {
+            assert_eq!(decides(&[], &settings, &[], action), effect, "{action}");
+        }
     }
 
-    /// As OpenCode decides it: the last rule that fits.
-    fn asks(settings: &Value) -> [&str; 4] {
-        ["shell", "read", "edit", "glob"].map(|action| {
-            let rules = settings["permissions"].as_array().unwrap().iter().rev();
-            let mut fits = rules.filter(|rule| rule["action"] == action || rule["action"] == "*");
-            fits.next().unwrap()["effect"].as_str().unwrap()
-        })
+    /// As OpenCode does it: the last permission that fits, and then a policy can make a question of what is not denied.
+    fn decides(global: &[Value], ours: &str, agent: &[Value], action: &str) -> String {
+        let ours: Value = serde_json::from_str(ours).unwrap();
+        let list = |name: &str| ours[name].as_array().cloned().unwrap_or_default();
+        let last = |rules: &[Value], field: &str, names: [&str; 2]| {
+            let fits = rules.iter().rfind(|rule| names.iter().any(|name| rule[field] == *name));
+            fits.map(|rule| rule["effect"].as_str().unwrap().to_owned())
+        };
+        let permissions = [global, &list("permissions"), agent].concat();
+        let permitted = last(&permissions, "action", [action, "*"]).unwrap_or("allow".into());
+        let mut policies = list("policies");
+        policies.retain(|policy| policy["action"] == "experimental.tool.auto");
+        let automatic = last(&policies, "resource", [&format!("{action}:*"), "*"]);
+        if permitted != "deny" && automatic.as_deref() == Some("deny") {
+            return "ask".into();
+        }
+        permitted
+    }
+
+    fn rule(action: &str, effect: &str) -> Value {
+        json!({ "action": action, "resource": "*", "effect": effect })
+    }
+
+    #[test]
+    fn what_the_user_denied_to_opencode_stays_denied_and_what_they_allowed_asks() {
+        let theirs = [
+            rule("*", "allow"),
+            rule("edit", "deny"),
+            rule("glob", "deny"),
+            rule("external_directory", "deny"),
+        ];
+        let ours = opencode(None);
+        for action in ["edit", "glob", "external_directory"] {
+            assert_eq!(decides(&theirs, &ours, &[], action), "deny", "{action}");
+            assert_eq!(decides(&[], &ours, &theirs, action), "deny", "{action} of one agent");
+        }
+        assert_eq!(decides(&theirs, &ours, &[], "shell"), "ask");
+        assert_eq!(decides(&[], &ours, &theirs, "shell"), "ask", "also where one agent may");
+    }
+
+    #[test]
+    fn settings_with_comments_are_kept_and_broken_ones_do_not_stop_it() {
+        let theirs = r#"{
+            // "model": "old",
+            "model": "a//b /* c */ \" , ]", /* one
+            or two */
+            "permissions": [{ "action": "shell", "resource": "*", "effect": "deny", }, // never
+            ],
+        }"#;
+        let ours = opencode(Some(theirs));
+        let settings: Value = serde_json::from_str(&ours).unwrap();
+        assert_eq!(settings["model"], "a//b /* c */ \" , ]");
+        assert_eq!(decides(&[], &ours, &[], "shell"), "deny");
+        for broken in ["", "{", "[]", "7", "{ /* }", r#"{ "policies": 7 }"#] {
+            assert_eq!(decides(&[], &opencode(Some(broken)), &[], "shell"), "ask", "{broken}");
+        }
     }
 
     #[test]
@@ -641,15 +702,14 @@ mod tests {
                 assert!(!format!("{launch:?}").contains(off), "{}: {off}", known.name);
             }
         }
-        let theirs = r#"{ "model": "m", "permissions": [{ "action": "*", "resource": "*", "effect": "allow" }] }"#;
-        let settings: Value = serde_json::from_str(&opencode(Some(theirs))).unwrap();
+        let automatic = json!({ "action": "experimental.tool.auto", "resource": "*", "effect": "allow" });
+        let theirs = json!({ "model": "m", "permissions": [rule("*", "allow")], "policies": [automatic] });
+        let ours = opencode(Some(&theirs.to_string()));
+        let settings: Value = serde_json::from_str(&ours).unwrap();
         assert_eq!(settings["model"], "m");
-        assert_eq!(settings["permissions"][0]["effect"], "allow", "it is theirs");
-        assert_eq!(
-            asks(&settings),
-            ["ask", "ask", "ask", "allow"],
-            "and ours comes after it"
-        );
+        assert_eq!(settings["permissions"], theirs["permissions"]);
+        assert_eq!(settings["policies"][0], theirs["policies"][0], "it is theirs");
+        assert_eq!(decides(&[], &ours, &[], "shell"), "ask", "and ours comes after it");
     }
 
     #[test]
