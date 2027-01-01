@@ -211,10 +211,26 @@ Metric colours: CPU green with 60/85 bands, memory pressure orange, app memory
 blue, cache teal, kernel purple, swap indigo, download green, upload red, disk
 read blue, write orange, CPU temperature orange, GPU temperature red.
 
-Typography (the system sans-serif, tabular digits for every number): panel title 13
-semibold; card label 10 semibold uppercase, secondary; card value 15 semibold;
-captions 10–11 secondary; axis labels 9. Spacing: page padding 20, column gap
-16, panel padding 16, card padding 11×13, rail width 300. Radii: panel 12, card
+Typography: the system sans-serif, tabular digits for every number. Sizes are
+theme values, at the text size "Regular"; Bold and Bigger grow from them. Nothing
+is smaller than 11.
+
+| What it is | Theme value | Size |
+|---|---|---|
+| The largest figure of a page | `figure` | 34 semibold |
+| A figure or heading that leads a page | `large` | 22 semibold |
+| Page title | `page_title` | 17 semibold |
+| Card value | `card_value` | 17 semibold |
+| Panel title | `panel_title` | 15 semibold |
+| Table row | the library's own | 14 |
+| Row of facts, sidebar item, side panel value, legend | `body` | 13 |
+| Explanation, note, second line under a name | `caption` | 12, secondary |
+| Count, badge | `small_caption` | 11, secondary |
+| Card label, small heading | `card_label` | 11 semibold uppercase, secondary |
+| Axis label | `axis` | 11 |
+
+Spacing: page padding 20, column gap
+16, panel padding 16, card padding 11×12, rail width 300. Radii: panel 12, card
 10, sub-panel 8, capsule full.
 
 ### Components
@@ -309,7 +325,7 @@ One `TrendChart` element used everywhere:
   straight-edged min–max band in the same hue, optional vertical gradient fill
   (alpha 0.42 → 0.04), gaps never interpolated;
 - dashed labelled threshold rules (`[4,3]`, 1 px, 40% alpha);
-- y axis on the left in a 56 px gutter, 4–6 ticks, unit-aware labels; x axis
+- y axis on the left in a 66 px gutter, 4–6 ticks, unit-aware labels; x axis
   clock labels (HH:mm), or relative ("30m … now") in the process inspector;
 - hover cursor with tooltip; charts in one cursor group share the cursor
   (Explorer, process inspector);
@@ -351,7 +367,7 @@ place with a picker of its own; Processes and Services have two, one for their i
     matches one. Pausing and pinning a moment stay in Explorer. Going live from an exact time returns to the preset.
   - Escape does not end an exact time in Logs or in Security's other parts.
 
-Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
+Sparkline (card strip, 60 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap, bubbles and energy flow are separate small elements.
 
 Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and

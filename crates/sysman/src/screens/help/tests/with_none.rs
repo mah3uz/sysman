@@ -182,6 +182,8 @@ fn who_has_one_ready_sees_no_line(cx: &mut TestAppContext) {
 #[gpui::test]
 fn below_an_answer_it_can_be_connected_and_then_continued_with(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
+    // the command is the last thing on the page, and only what is in sight can be clicked
+    bare.cx.simulate_resize(size(px(1280.), px(1100.)));
     open(question("there is no sound"), bare.cx);
     bare.connect();
     assert_eq!(bare.copied(), command());

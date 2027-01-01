@@ -1601,7 +1601,7 @@ impl Energy {
                             )
                             .child(
                                 div()
-                                    .text_size(if a.percent.is_some() { t.card_value } else { t.caption })
+                                    .text_size(if a.percent.is_some() { t.panel_title } else { t.body })
                                     .font_weight(t.weight_semibold)
                                     .font_features(t.numbers.clone())
                                     .child(value),

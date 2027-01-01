@@ -500,7 +500,7 @@ impl EnergyFlow {
                 .corner_radii(px(4.)),
             );
             window.paint_quad(dot(p((at.0 + 8., at.1)), px(3.), ink.accent));
-            let name = clip(&sink.name, 20);
+            let name = clip(&sink.name, 18);
             text(
                 window,
                 cx,

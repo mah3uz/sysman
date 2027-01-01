@@ -59,7 +59,7 @@ pub fn value_row(value: String, detail: Option<String>, cx: &App) -> Div {
             caption(d, cx)
                 .ml_auto()
                 .max_w_full()
-                .truncate()
+                .text_right()
                 .font_features(t.numbers.clone())
         }))
 }
