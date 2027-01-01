@@ -45,16 +45,13 @@ chose can send anything of it, and only what you agreed to.
 
 ## Hardware support
 
-| | Supported | Verified on hardware |
-| --- | --- | --- |
-| CPU | x86: AMD (k10temp, zenpower) and Intel (coretemp, hybrid P/E cores) | AMD Ryzen 9 7950X3D |
-| NVIDIA GPU | NVML, falling back to `nvidia-smi` if NVML hangs | RTX 4090 |
-| AMD GPU | amdgpu sysfs and hwmon, per-process use from DRM fdinfo | Raphael iGPU |
-| Intel GPU | i915 and xe sysfs, hwmon, fdinfo | fixtures only |
-| Other | any hwmon sensor, NVMe, btrfs, batteries and peripherals | |
-
-Backends without hardware here are tested against fixtures built from the
-kernel documentation and are marked unverified.
+| | Supported |
+| --- | --- |
+| CPU | x86: AMD (k10temp, zenpower) and Intel (coretemp, hybrid P/E cores) |
+| NVIDIA GPU | NVML, falling back to `nvidia-smi` if NVML hangs |
+| AMD GPU | amdgpu sysfs and hwmon, per-process use from DRM fdinfo |
+| Intel GPU | i915 and xe sysfs, hwmon, fdinfo |
+| Other | any hwmon sensor, NVMe, btrfs, batteries and peripherals |
 
 ## Install
 

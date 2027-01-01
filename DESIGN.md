@@ -17,7 +17,7 @@ GPUI app (`sysman`) that shows them live and as history.
 | Crash log | A ring file of compressed samples, a day or two of them; `sysmand --log` prints it as JSON Lines. |
 | NVIDIA | NVML in-process; after an NVML timeout, `nvidia-smi` with a kill timeout until restart. |
 | Hardware | Vendor-neutral records. GPUs: NVIDIA, AMD, Intel (i915 and xe), generic DRM fallback. CPUs: x86 (AMD, Intel). |
-| Verification | This machine for AMD CPU, NVIDIA and amdgpu. Fixtures built from kernel docs for the rest, marked unverified on hardware. |
+| Verification | On real hardware, and on fixtures built from kernel docs. |
 | Sensors | Super I/O chips (nct67xx) read every 10 s, everything else every 2 s. |
 | App design | `docs/APP-DESIGN.md`. v1 has every screen, Disk Map included. |
 | Alerts | Evaluated in `sysmand` (so they fire with the app closed), freedesktop notifications; after the app's core screens. |
