@@ -96,7 +96,6 @@ pub struct Item {
     pub severity: Severity,
     pub text: String,
     pub target: Target,
-    /// What dismissing it has to cover.
     pub keys: Vec<String>,
     /// Of what lasts, how it is now; `None` for what happened.
     pub state: Option<String>,
@@ -220,11 +219,9 @@ pub struct Check {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Now {
     pub items: Vec<Item>,
-    /// What would be among the items had the user not dismissed it.
     pub dismissed: Vec<Item>,
     pub checked: Vec<Check>,
     pub read_us: u64,
-    /// Dismissals of what was seen to be over.
     pub over: Vec<String>,
 }
 
@@ -522,7 +519,6 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>, dismissed:
     let at_least = if read.cut { "At least " } else { "" };
     let sign_ins = format!("{}/", FindingKind::FailedSignIns.key());
     let mut detector = Detector::new();
-    // the shown and the dismissed: how many, the first, the last
     let mut wrong = [(0u64, u64::MAX, 0); 2];
     for (i, e) in read.entries.iter().enumerate() {
         detector.push(i, e);

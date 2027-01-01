@@ -77,7 +77,6 @@ pub struct Event {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Alert {
     pub rule: String,
-    /// What of the rule: the mount, the drive.
     pub entity: String,
     pub active: bool,
 }
