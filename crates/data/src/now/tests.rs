@@ -878,18 +878,24 @@ fn a_dismissed_alert_is_back_when_it_is_raised_again() {
 }
 
 #[test]
-fn a_dismissed_spell_of_pressure_is_back_with_a_later_one() {
-    let read = |readings: &[(f64, f64)], dismissed: Dismissed| {
+fn dismissed_pressure_stays_away_while_it_goes_on_and_is_forgotten_when_over() {
+    let read = |readings: &[(f64, f64)], dismissed: &Dismissed| {
         assess(Inputs {
             pressure: Ok(pressure(readings)),
-            dismissed,
+            dismissed: dismissed.clone(),
             ..quiet()
         })
     };
-    let all = put_away(&read(&[(600., 80.), (10., 0.)], Dismissed::default()).items, false);
-    let same = read(&[(600., 80.), (10., 0.)], all.clone());
-    assert_eq!((same.items.len(), same.dismissed.len()), (0, 1));
-    assert_eq!(read(&[(600., 80.), (-60., 80.)], all).items.len(), 1);
+    let warning: Vec<_> = (0..12).map(|i| (110. - 10. * f64::from(i), 45.)).collect();
+    let mild = put_away(&read(&warning, &Dismissed::default()).items, false);
+    let bad = put_away(&read(&[(0., 80.)], &Dismissed::default()).items, false);
+
+    let going_on = read(&[(20., 80.), (0., 80.)], &bad);
+    assert_eq!((going_on.items.len(), going_on.dismissed.len()), (0, 1));
+    assert_eq!(read(&warning, &bad).items, [], "better is not news");
+    assert_eq!(read(&[(0., 80.)], &mild).items.len(), 1, "worse is");
+    assert_eq!(going_on.over, [] as [String; 0]);
+    assert_eq!(read(&[(0., 0.)], &bad).over, ["memory-pressure/"]);
 }
 
 #[test]

@@ -468,17 +468,28 @@ fn alert_items(out: &mut Now, alerts: Result<Alerts, String>, dismissed: &Dismis
     out.check(Subject::Alerts, unread);
 }
 
+fn level(severity: Severity) -> &'static str {
+    if severity == Severity::Critical {
+        "critical"
+    } else {
+        "warning"
+    }
+}
+
+/// Getting better is no reason to show it again.
+fn hides_level(dismissed: &Dismissed, key: &str, state: &str) -> bool {
+    dismissed.hides_state(key, state) || dismissed.hides_state(key, "critical")
+}
+
 fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64, dismissed: &Dismissed) {
     let unread = pressure.and_then(|buckets| {
         let width = bucket_width(now as i64 - PRESSURE_RECENT_S, now as i64 + 1, PRESSURE_BUCKETS) as f64;
         let key = "memory-pressure/";
-        let (old, new): (Vec<_>, Vec<_>) = insights::pressure_events(&buckets, width)
+        let spells: Vec<_> = insights::pressure_events(&buckets, width)
             .into_iter()
             .filter(|e| e.end >= now - PRESSURE_RECENT_S as f64)
             .filter(|e| e.band == Band::Critical || e.end - e.start >= PRESSURE_LASTS_S)
-            .partition(|e| dismissed.hides_event(key, ((e.end - width) * 1e6) as u64));
-        let hidden = new.is_empty();
-        let spells = if hidden { old } else { new };
+            .collect();
         if let Some(latest) = spells.last() {
             let (severity, band) = if spells.iter().any(|e| e.band == Band::Critical) {
                 (Severity::Critical, Band::Critical)
@@ -494,11 +505,15 @@ fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64
             let band = insights::band_label(band);
             let text = format!("Memory pressure reached {band} {when}");
             let item = Item::new(Kind::MemoryPressure, severity, text, Target::None, vec![key.into()]);
-            out.put(hidden, item);
+            let state = level(severity);
+            out.put(hides_level(dismissed, key, state), item.lasting(state));
         }
         let recent = buckets
             .last()
             .is_some_and(|b| b.t as f64 >= now - RECORDING_STALE_S as f64);
+        if recent && spells.is_empty() {
+            out.over(key, dismissed);
+        }
         recent.then_some(()).ok_or_else(|| {
             "No reading in the last 5 minutes: sysmand is not recording, or the kernel does not report it".into()
         })
@@ -680,14 +695,15 @@ fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64, dismissed: 
                 let key = format!("disk/{}", v.mount);
                 match days_until_full(v, now) {
                     Ok(Some(days)) => {
-                        let (severity, state) = if days <= 2. {
-                            (Severity::Critical, "critical")
+                        let severity = if days <= 2. {
+                            Severity::Critical
                         } else {
-                            (Severity::Warning, "warning")
+                            Severity::Warning
                         };
+                        let state = level(severity);
                         let text = format!("{}: full in {} at this rate", clean(&v.mount), full_in(days));
                         let target = Target::Mount(v.mount.clone());
-                        let hidden = dismissed.hides_state(&key, state);
+                        let hidden = hides_level(dismissed, &key, state);
                         let item = Item::new(Kind::DiskFilling, severity, text, target, vec![key]);
                         out.put(hidden, item.lasting(state));
                     }
@@ -910,7 +926,7 @@ pub fn load() -> Now {
     let user_units = units::connect(true).and_then(|m| m.list_units());
     let mut failed_at = failed_times(false, &system_units);
     failed_at.extend(failed_times(true, &user_units));
-    let read = assess(Inputs {
+    assess(Inputs {
         now,
         clock: load_clock(&system_units),
         system_units,
@@ -931,7 +947,12 @@ pub fn load() -> Now {
             .map_err(Clone::clone)
             .and_then(|h| load_disks(h, now as i64)),
         restart: restart_needed(Path::new("/")),
-    });
+    })
+}
+
+/// As `load`, and forgets the dismissals of what is over, so that the next time is shown.
+pub fn load_and_forget() -> Now {
+    let read = load();
     if !read.over.is_empty() {
         Dismissed::change(read.read_us, |dismissed| {
             // another window may have said never in the meantime
