@@ -23,17 +23,19 @@ No root is needed for any of them.
   the urgent ones, also while the app is closed.
 - **Ask what is wrong:** say it in your own words, such as "no sound" or "it is
   slow". sysman looks for the cause on this computer and says how sure it is and
-  what to try. Conversations are kept for 30 days, and a problem can be kept as a
-  case with what helped.
+  what to try. Conversations are kept for 30 days, pinned ones until you delete
+  them, and a problem can be kept as a case with what helped.
 - **Go on with your own AI assistant,** if you like. You see what is sent before it
-  is sent. It can look around by itself, and asks
-  before it changes something or opens a file with keys or passwords.
+  is sent. It can look around by itself, and asks before it changes something.
+  Claude, OpenCode, goose and a local model also ask before they open a file with
+  keys or passwords; Codex, Gemini and Antigravity may not, and you are told so.
 - **Look back:** every chart, the processes and the log at any time that was
   recorded, with one time range for all screens.
 - **Processes and services:** what each is for, why it runs, what starts it, and why
   it failed. Scheduled jobs, what starts by itself, and what made the start slow.
 - **Logs:** the system log and the log files of programs in one search, with
-  sign-ins, administrator rights and a check of how safe the computer is.
+  package changes, sign-ins, administrator rights and a check of how safe the
+  computer is.
 - **Network:** which program talks to whom, now and in the past days, and where it
   is slow.
 - **Disk:** a map of what takes the space, files by name or content, what keeps a
@@ -51,7 +53,7 @@ chose can send anything of it, and only what you agreed to.
 | NVIDIA GPU | NVML, falling back to `nvidia-smi` if NVML hangs | RTX 4090 |
 | AMD GPU | amdgpu sysfs and hwmon, per-process use from DRM fdinfo | Raphael iGPU |
 | Intel GPU | i915 and xe sysfs, hwmon, fdinfo | fixtures only |
-| Other | any hwmon sensor, NVMe, btrfs, batteries and peripherals | |
+| Other | any hwmon sensor, NVMe, btrfs, batteries and peripherals, what a laptop draws, screen brightness | |
 
 Backends without hardware here are tested against fixtures built from the
 kernel documentation and are marked unverified.
@@ -154,6 +156,7 @@ git clone <this repository> sysman && cd sysman
 
 # collector, as a systemd user service
 cargo install --path crates/sysmand
+mkdir -p ~/.config/systemd/user
 cp dist/sysmand.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now sysmand
@@ -241,7 +244,7 @@ already have, after showing each file and asking. `sysmanctl agent remove` takes
 it away again; pages you changed yourself are left alone.
 
 Ask can continue with an assistant that is on your computer: Claude, Codex,
-Gemini or Antigravity, OpenCode, goose or a local model. Settings, Assistants lists them, and **Connect** shows
+Gemini or Antigravity, OpenCode, goose or a local model through OpenCode. Settings, Assistants lists them, and **Connect** shows
 the one command that connects one; sysman installs nothing itself.
 `sysmanctl assistants` shows the same in a terminal, and
 `sysmanctl assistants first NAME` chooses the one that is used first.
@@ -255,11 +258,11 @@ the one command that connects one; sysman installs nothing itself.
 | History | `~/.local/share/sysman/history.db` |
 | Crash log | `~/.local/share/sysman/log/samples.ring` (`sysmand --log` prints it) |
 | Marks | `~/.local/share/sysman/marks.json` (`sysman mark`) |
-| Conversations in Ask | `~/.local/share/sysman/asks/` (30 days after the last question) |
+| Conversations in Ask | `~/.local/share/sysman/asks/` (30 days after the last question; pinned ones stay) |
 | Cases | `~/.local/share/sysman/cases/` |
 | Runs of Run and Measure | `~/.local/share/sysman/measured.jsonl` |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
-| Service | `~/.config/systemd/user/sysmand.service` |
+| Service | `sysmand.service`: `/usr/lib/systemd/user/` from the Arch and Debian packages, `~/.config/systemd/user/` from source |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honoured. Settings, Storage shows how
 large the history, the conversations and the cases are, and deletes what you no
@@ -335,6 +338,7 @@ for = 60
 | `cpu` | 2 s | total and per-state use, per-core use and frequency, package and CCD/core temperatures, time in deep idle, RAPL power where readable, topology | `per_core` (true), `frequency` (true) |
 | `memory` | 2 s | RAM and swap breakdown, paging, OOM kills, zram, ZFS ARC | |
 | `pressure` | 2 s | PSI stall time for CPU, memory, I/O, IRQ | |
+| `helper` | 10 s | whether the privileged helper answers, and which of its sources work | |
 | `hwmon` | 2 s | every board sensor: temperatures, fans, voltages, power | `chip_intervals` (`{ nct67 = 10 }`), `sensors` (none) |
 | `gpu` | 2 s | per-device utilisation, memory, temperature, power, clocks, fan, throttling; per-process use | `processes` (true) |
 | `display` | 10 s | screen brightness, where there is a backlight | |
@@ -469,7 +473,7 @@ sudo systemctl enable --now sysman-helper
 It runs as root, limited by systemd to the capabilities it needs, with a
 read-only system and no network. It answers only on
 `/run/sysman-helper/helper.sock`, which members of the helper group (`wheel` or `sudo`, see Install) can open, and
-`sysmand` picks it up on its next tick. SATA drive health needs
+`sysmand` picks it up within 10 seconds. SATA drive health needs
 `smartmontools`; NVMe health, CPU power, other users' I/O, per-process
 network traffic and connections need nothing more. Each source works on its own, and
 `{"cmd":"status"}` says which ones do on this machine:
@@ -491,8 +495,9 @@ crates/sysman-helper  the optional privileged helper (builds an eBPF program; ne
 crates/data      what the app reads of the system and the history, without windows
 crates/sysman    the GPUI app
 crates/sysmanctl the terminal program
-dist/            systemd units, desktop entry, completions, manual page, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI
-docs/            app design
+dist/            systemd units, desktop entry, completions, manual page, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI,
+                 the NixOS package and module
+docs/            app design and the website
 ```
 
 ```bash
@@ -520,8 +525,8 @@ checks; release builds ignore them:
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
 | `SYSMAN_DEV_FAKE_BATTERY=1` | show a made-up laptop in Energy, on battery; `plugged` has it charging |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
-| `SYSMAN_DEV_ASK_SCENE=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `critical`, `answered` or `crash` (all in `data/assist/made_up.rs`), or `cases`. No assistant is started |
-| `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
+| `SYSMAN_DEV_ASK_SCENE=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `critical`, `answered` or `crash` (all in `data/assist/made_up.rs`); `none`, `answer` or `earlier` go without one. No assistant is started |
+| `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `memory`, `loading`, `unread` or `unknown` |
 | `SYSMAN_DEV_NOW_OPEN=1` | start with the Dashboard's full list of those open |
 | `SYSMAN_DEV_SEES=<scene>` | show made-up states in Settings, Access: `all`, `missing`, `off` (no collector) or `nolog` |
 | `SYSMAN_DEV_APP_ID=<id>` | use another Wayland app id |
