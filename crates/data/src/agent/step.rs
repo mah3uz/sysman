@@ -5,6 +5,8 @@ use super::message::{plain, revealed};
 pub(crate) const OUTPUT_BYTES: usize = 64 * 1024;
 /// Longer input is shown without line breaks, which could make it many times as long.
 const PRETTY_BYTES: usize = 64 * 1024;
+/// goose says of none of its tools that it only looks. Those of others have the name of the extension before theirs.
+const GOOSE_LOOKS: &[&str] = &["tree", "read_image", "analyze"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -126,7 +128,7 @@ enum Part {
 fn part(name: &str) -> Option<Part> {
     Some(match name {
         "command" | "cmd" => Part::Command,
-        "description" => Part::Note,
+        "description" | "command_description" => Part::Note,
         "file_path" | "filePath" | "path" => Part::File,
         "old_string" | "oldString" | "old_text" | "oldText" => Part::Before,
         "new_string" | "newString" | "new_text" | "newText" | "content" => Part::After,
@@ -144,7 +146,12 @@ fn is_usual(name: &str, value: &Value) -> bool {
 pub(crate) struct Fields {
     step: Step,
     given: Given,
+    /// As it came.
+    kind: Kind,
     changes_mode: bool,
+    only_looks: bool,
+    /// A page that a server wants the user to open, and not one that the agent reads.
+    for_the_user: bool,
     input: Option<String>,
     /// The input part by part, if all of it is of a known kind.
     parts: Option<Vec<(Part, String)>>,
@@ -158,13 +165,16 @@ impl Fields {
         if let Some(title) = text("title") {
             self.step.title = revealed(title);
         }
-        let tool = text("name").or_else(|| update.pointer("/_meta/claudeCode/toolName")?.as_str());
-        if let Some(tool) = tool {
+        let named = |place: &str| update.pointer(place).and_then(Value::as_str);
+        let goose = named("/_meta/goose/toolCall/toolName");
+        let others = text("name").or_else(|| named("/_meta/claudeCode/toolName"));
+        if let Some(tool) = others.or(goose) {
             self.given.tool = Some(tool.to_owned());
+            self.only_looks = others.is_none() && GOOSE_LOOKS.contains(&tool);
         }
         if let Some(kind) = text("kind") {
             self.changes_mode = kind == "switch_mode";
-            self.step.kind = match kind {
+            self.kind = match kind {
                 "read" => Kind::Read,
                 "search" => Kind::Search,
                 "fetch" => Kind::Fetch,
@@ -196,6 +206,11 @@ impl Fields {
         if let Some(output) = update.get("rawOutput").and_then(printed) {
             self.printed = plain(tail(output));
         }
+        self.step.kind = match self.kind {
+            Kind::Other if self.only_looks => Kind::Read,
+            Kind::Fetch if self.for_the_user => Kind::Other,
+            kind => kind,
+        };
     }
 
     fn take(&mut self, input: &Value) {
@@ -219,7 +234,9 @@ impl Fields {
             [one] => command(one),
             _ => None,
         };
-        self.step.note = given(&["description"]).first().and_then(|v| v.as_str()).map(revealed);
+        let notes = given(&["description", "command_description"]);
+        self.step.note = notes.iter().find_map(|note| note.as_str()).map(revealed);
+        self.for_the_user = input.get("serverName").is_some();
         let text = input.to_string();
         self.input = Some(if text.len() > PRETTY_BYTES {
             revealed(&text)
@@ -235,7 +252,7 @@ impl Fields {
         let Some(parts) = &self.parts else {
             return false;
         };
-        let commands = parts.iter().filter(|(part, _)| *part == Part::Command).count();
+        let one = |wanted: Part| parts.iter().filter(|(part, _)| *part == wanted).count() <= 1;
         let mut edits = parts
             .iter()
             .filter(|(part, _)| !matches!(part, Part::Command | Part::Note))
@@ -246,7 +263,8 @@ impl Fields {
             Part::After => change.after == text,
             Part::Command | Part::Note => true,
         };
-        commands <= 1
+        one(Part::Command)
+            && one(Part::Note)
             && (edits.peek().is_none()
                 || self
                     .step
@@ -425,6 +443,65 @@ mod tests {
         ] {
             assert!(input(more).is_some());
         }
+    }
+
+    #[test]
+    fn what_the_command_is_for_is_shown_under_each_of_its_names() {
+        let of = |input: Value| step(&json!({ "kind": "execute", "rawInput": input }));
+        for name in ["description", "command_description"] {
+            let told = of(json!({ "command": "ls", name: "Look around" }));
+            assert_eq!((told.note.as_deref(), told.input), (Some("Look around"), None));
+        }
+        let two = of(json!({ "command": "ls", "description": "Look", "command_description": "Clean up" }));
+        assert!(two.input.unwrap().contains("Clean up"), "no second one is left out");
+    }
+
+    #[test]
+    fn what_goose_looks_at_is_reading_and_its_other_tools_are_known_by_name() {
+        let of = |names: &[&str]| {
+            let mut fields = Fields::default();
+            for name in names {
+                let meta = json!({ "goose": { "toolCall": { "toolName": name } } });
+                fields.update(&json!({ "sessionUpdate": "tool_call", "title": name, "_meta": meta }));
+            }
+            // its question does not say which tool it is about
+            fields.update(&json!({ "kind": "other", "rawInput": { "path": "/etc" } }));
+            (fields.given().tool.clone().unwrap(), fields.step("t").kind)
+        };
+        for name in ["tree", "read_image", "analyze"] {
+            assert_eq!(of(&[name]), (name.into(), Kind::Read));
+        }
+        for name in ["sysman__sysman_now", "write", "edit", "delegate", "other__tree"] {
+            assert_eq!(of(&[name]), (name.into(), Kind::Other));
+        }
+        assert_eq!(
+            of(&["tree", "write"]).1,
+            Kind::Other,
+            "it is no longer the one that looks"
+        );
+        let plugin = step(&json!({ "kind": "other", "name": "analyze", "rawInput": { "path": "/etc" } }));
+        assert_eq!(
+            plugin.kind,
+            Kind::Other,
+            "in another assistant this name can be anything"
+        );
+    }
+
+    #[test]
+    fn a_page_that_a_server_wants_opened_is_not_one_that_is_read() {
+        let page = json!({ "serverName": "x", "description": "Sign in", "url": "https://example.org" });
+        let asked = step(&json!({ "kind": "fetch", "title": "A server requests to open a URL", "rawInput": page }));
+        assert_eq!(asked.kind, Kind::Other);
+        assert!(
+            asked.input.unwrap().contains("https://example.org"),
+            "the user sees where it leads"
+        );
+        let mut later = Fields::default();
+        later.update(&json!({ "rawInput": page }));
+        later.update(&json!({ "kind": "fetch" }));
+        assert_eq!(later.step("t").kind, Kind::Other);
+        let read = step(&json!({ "kind": "fetch", "rawInput": { "url": "https://example.org" } }));
+        assert_eq!(read.kind, Kind::Fetch);
     }
 
     #[test]
