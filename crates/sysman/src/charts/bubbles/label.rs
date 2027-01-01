@@ -47,7 +47,7 @@ impl Label {
 }
 
 fn steps(r: f32, k: f32, t: &Theme) -> impl Iterator<Item = (f32, f32)> {
-    let [value, title, caption, small] = [t.card_value, t.panel_title, t.caption, t.small_caption].map(f32::from);
+    let [value, title, caption, small] = [t.card_value, t.body, t.caption, t.small_caption].map(f32::from);
     [
         (96., value, title),
         (56., title, caption),

@@ -354,7 +354,7 @@ impl Logs {
             .flex_row()
             .items_center()
             .gap(rem_px(5.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .font_features(t.numbers.clone())
             .text_color(t.text_tertiary);
         let Some(window) = self.controls.window else {
@@ -667,7 +667,7 @@ impl Logs {
                 .ml(rem_px(AXIS - 4.))
                 .gap(rem_px(8.))
                 .overflow_hidden()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .font_features(t.numbers.clone())
                 .children(made),

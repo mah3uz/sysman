@@ -227,7 +227,7 @@ fn named_value(c: &Choice, cx: &App) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_row()
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(
             div()
                 .flex_shrink_0()

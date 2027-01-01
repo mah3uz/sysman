@@ -255,7 +255,7 @@ impl Startup {
                 .flex_col()
                 .gap(rem_px(8.))
                 .child(state_line(colour(tone, t), word, noun(item.kind), String::new(), cx))
-                .child(div().text_size(t.caption).child(said))
+                .child(div().text_size(t.body).child(said))
                 .child(self.buttons(&row, item, cx))
                 .children(instead(item).map(|text| caption_said(text, cx)))
                 .children(self.outcome(key, Some(item), cx)),
@@ -350,7 +350,7 @@ fn place(row: &Row, item: &Item, cx: &App) -> Div {
             .flex()
             .flex_col()
             .gap(rem_px(4.))
-            .child(mono(row.path(), cx).text_size(t.small_caption))
+            .child(mono(row.path(), cx).text_size(t.caption))
             .children(show),
     )
 }

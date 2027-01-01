@@ -98,7 +98,7 @@ impl Logs {
                 t.blue,
             )
             .flex_shrink_0()
-            .text_size(t.caption)
+            .text_size(t.body)
             .text_color(t.ink(t.blue))
             .cursor_pointer()
             .hover(|d| d.underline())
@@ -186,8 +186,8 @@ impl Logs {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(div().text_size(t.caption).child(" "))
-                        .child(div().text_size(t.small_caption).child(" ")),
+                        .child(div().text_size(t.body).child(" "))
+                        .child(div().text_size(t.caption).child(" ")),
                 )
         };
         let grid = (!collapsed && (first && rows > 0 || shown > 0)).then(|| {
@@ -258,7 +258,7 @@ impl Logs {
                                 .gap(px(1.))
                                 .child(
                                     div()
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .font_weight(t.weight_semibold)
                                         .truncate()
                                         .child(self.card_title(card)),
@@ -269,7 +269,7 @@ impl Logs {
                             d.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(t.caption)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_semibold)
                                     .font_features(t.numbers.clone())
                                     .text_color(t.ink(colour))
@@ -353,7 +353,7 @@ impl Logs {
             .flex()
             .flex_row()
             .gap(rem_px(5.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .children(now.map(|now| {
                 div()
@@ -449,7 +449,7 @@ impl Logs {
                             .child(
                                 self.evidence_line(card, div().child(self.evidence(card)), cx)
                                     .flex_wrap()
-                                    .text_size(t.caption),
+                                    .text_size(t.body),
                             ),
                     )
                     .child(

@@ -112,7 +112,7 @@ impl Known {
             .pt(rem_px(2.))
             .child(sign(self.group, cx))
             .when_some(self.inside, |d, n| {
-                d.text_size(t.small_caption)
+                d.text_size(t.caption)
                     .text_color(t.text_secondary)
                     .child(format!("up to {} inside", bytes(n as f64)))
             })

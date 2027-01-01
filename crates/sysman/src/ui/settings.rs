@@ -48,7 +48,6 @@ const HEIGHT: f32 = 800.;
 const POLL: Duration = Duration::from_secs(5);
 /// Both settings files are checked this often for edits made by hand.
 const FILE_POLL: Duration = Duration::from_secs(2);
-const ROW_LABEL: f32 = 13.;
 const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU package power is readable only by root, \
                                other users' disk I/O and open files need root, and per-app traffic needs an eBPF \
                                program in the kernel. What starts by itself for other users is in their home \
@@ -527,7 +526,7 @@ impl Settings {
                     .aria_selected(selected)
                     .tab_index(0)
                     .focus_visible(|d| d.bg(t_focus))
-                    .w(rem_px(66.))
+                    .w(rem_px(72.))
                     .py(rem_px(5.))
                     .flex()
                     .flex_col()
@@ -548,17 +547,19 @@ impl Settings {
                     .test_support()
             }));
         div()
+            .relative()
             .flex_shrink_0()
-            .h(rem_px(64.))
+            .h(rem_px(68.))
             .flex()
             .flex_row()
             .items_center()
-            .pr(rem_px(10.))
-            .child(div().flex_1().ml(rem_px(34.)))
+            .justify_center()
             .child(tabs)
-            .child(div().flex_1())
             .child(
                 named(Button::new("settings-close"), "Close")
+                    .absolute()
+                    .top(rem_px(8.))
+                    .right(rem_px(8.))
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
@@ -943,7 +944,7 @@ fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> A
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(rem_px(ROW_LABEL))
+                .text_size(t.body)
                 .text_color(t.text)
                 .child(label.clone()),
         )
@@ -990,7 +991,7 @@ fn status_value(label: SharedString, tint: Hsla, cx: &App) -> impl IntoElement +
         .flex_row()
         .items_center()
         .gap(rem_px(6.))
-        .text_size(rem_px(ROW_LABEL))
+        .text_size(t.body)
         .text_color(t.text_secondary)
         .child(div().size(rem_px(7.)).rounded_full().bg(tint))
         .child(label)
@@ -1011,8 +1012,8 @@ fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .px(rem_px(4.))
-        .text_size(t.small_caption)
-        .line_height(rem_px(14.))
+        .text_size(t.caption)
+        .line_height(rem_px(16.))
         .text_color(t.text_secondary)
         .child(text.into())
 }

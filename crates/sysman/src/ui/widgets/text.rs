@@ -29,32 +29,27 @@ pub fn announced(id: &'static str, spoken: impl Into<SharedString>) -> impl Into
         .test_support()
 }
 
-fn small(cx: &App) -> Div {
-    let t = theme(cx);
-    div().text_size(t.small_caption).text_color(t.text_secondary)
-}
-
 fn plain(cx: &App) -> Div {
     let t = theme(cx);
     div().text_size(t.caption).text_color(t.text_secondary)
 }
 
 fn sentence(cx: &App) -> Div {
-    div().text_size(theme(cx).panel_title)
+    div().text_size(theme(cx).body)
 }
 
 /// A small secondary line under a chart or value.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
-    small(cx).child(text.into())
+    plain(cx).child(text.into())
 }
 
 /// [`caption`] that a screen reader can reach.
 #[track_caller]
 pub fn caption_said(text: impl Into<SharedString>, cx: &App) -> Div {
-    small(cx).child(said(text))
+    plain(cx).child(said(text))
 }
 
-/// Explanatory body text, one size up from a caption.
+/// Explanatory text, drawn as a [`caption`].
 pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
     plain(cx).child(text.into())
 }
@@ -108,7 +103,7 @@ pub fn key_value(label: impl Into<SharedString>, value: impl Into<SharedString>,
         .flex()
         .flex_row()
         .gap(rem_px(12.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(div().flex_shrink_0().text_color(t.text_secondary).child(label))
         .child(div().flex_1())
         .child(

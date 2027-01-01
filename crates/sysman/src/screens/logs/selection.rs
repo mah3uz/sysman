@@ -277,7 +277,7 @@ impl Logs {
                         .flex_wrap()
                         .gap_x(rem_px(12.))
                         .gap_y(rem_px(4.))
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .children(levels),
                 )
                 .child(fact("Lasts", elapsed(s.last_us.saturating_sub(s.first_us)), LABEL, cx))
@@ -289,7 +289,7 @@ impl Logs {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(8.))
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .child(div().flex_1().min_w_0().truncate().child(model::plain(name)))
                     .child(item_count(thousands(*n), cx))
             };

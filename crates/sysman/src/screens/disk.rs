@@ -832,7 +832,7 @@ impl Disk {
                     .flex_col()
                     .gap(px(2.))
                     .child(
-                        div().text_size(t.panel_title).font_weight(t.weight_semibold).child(
+                        div().text_size(t.page_title).font_weight(t.weight_semibold).child(
                             drive
                                 .and_then(|d| d.model.clone())
                                 .or_else(|| disk.map(str::to_owned))
@@ -1176,7 +1176,7 @@ impl Disk {
                 .child(Icon::new(IconName::HardDrive).small().text_color(t.text_secondary))
                 .child(
                     div()
-                        .text_size(t.panel_title)
+                        .text_size(t.body)
                         .font_weight(t.weight_semibold)
                         .child(drive.and_then(|d| d.model.clone()).unwrap_or_else(|| name.clone())),
                 )
@@ -1203,7 +1203,7 @@ impl Disk {
                 .flex_wrap()
                 .gap_x(rem_px(20.))
                 .gap_y(px(4.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(fact("Protocol", protocol(&name).map(str::to_owned)))
                 .child(fact("Serial", drive.and_then(|d| d.serial.clone())))
                 .child(fact("Firmware", drive.and_then(|d| d.firmware.clone())))
@@ -1216,7 +1216,7 @@ impl Disk {
                 .flex_wrap()
                 .gap_x(rem_px(16.))
                 .gap_y(px(4.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(live("R", Unit::BytesPerSec.format(device.read_bps as f64), t.blue))
                 .child(live("W", Unit::BytesPerSec.format(device.write_bps as f64), t.orange))
                 .child(live(
@@ -1244,7 +1244,7 @@ impl Disk {
             .flex_row()
             .items_center()
             .gap(rem_px(6.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .child(Icon::new(IconName::CircleCheck).small().text_color(t.ink(tint)))
             .child(div().font_weight(t.weight_semibold).child(match &state {
                 Some(s) => format!("Controller {s}"),
@@ -1455,7 +1455,7 @@ impl Disk {
                             .flex()
                             .flex_row()
                             .gap(rem_px(8.))
-                            .text_size(t.caption)
+                            .text_size(t.body)
                             .child(
                                 div()
                                     .flex_1()
@@ -1680,7 +1680,7 @@ impl Disk {
                                 .min_w_0()
                                 .truncate()
                                 .pb(rem_px(2.))
-                                .text_size(t.small_caption)
+                                .text_size(t.caption)
                                 .text_color(t.text_secondary)
                                 .font_features(t.numbers.clone())
                                 .child(detail),

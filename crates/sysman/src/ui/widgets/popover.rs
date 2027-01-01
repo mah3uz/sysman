@@ -33,7 +33,7 @@ pub fn option(id: impl Into<ElementId>, highlighted: bool, cx: &App) -> Stateful
         .gap(rem_px(8.))
         .px(rem_px(8.))
         .rounded(rem_px(6.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .cursor_pointer()
         .when(highlighted, |d| d.bg(t.row_selected))
         .when(!highlighted, |d| d.hover(|d| d.bg(t.card_hover)))

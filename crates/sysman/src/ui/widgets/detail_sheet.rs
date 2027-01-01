@@ -295,7 +295,7 @@ impl Sheet {
         div()
             .flex()
             .flex_col()
-            .text_size(t.caption)
+            .text_size(t.body)
             .child(header)
             .child(div().h(t.hairline_width).bg(t.hairline))
             .children(rows)

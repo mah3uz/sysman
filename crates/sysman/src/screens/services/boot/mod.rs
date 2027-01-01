@@ -620,7 +620,7 @@ fn colours(of: impl IntoIterator<Item = (Hsla, String)>, cx: &App) -> Div {
         .flex_row()
         .flex_wrap()
         .gap_x(rem_px(14.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .text_color(t.text_secondary)
         .font_features(t.numbers.clone())
         .children(of.into_iter().map(|(colour, word)| status(colour, word)))

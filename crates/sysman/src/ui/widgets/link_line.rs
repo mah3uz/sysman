@@ -49,7 +49,7 @@ pub fn link_line_of(
         .rounded(px(4.))
         .border_1()
         .border_color(transparent_black())
-        .text_size(t.caption)
+        .text_size(t.body)
         .cursor_pointer()
         .tab_index(0)
         .hover(|d| d.bg(t.card_hover))

@@ -164,12 +164,20 @@ pub struct Theme {
     pub mono: SharedString,
     /// Tabular digits, for every number so columns and live values do not jitter.
     pub numbers: FontFeatures,
+    /// The one number a screen is about.
     pub figure: Pixels,
-    pub panel_title: Pixels,
-    pub card_label: Pixels,
+    /// What a page of details is about, and figures that stand alone in a panel.
+    pub large: Pixels,
+    pub page_title: Pixels,
     pub card_value: Pixels,
+    pub panel_title: Pixels,
+    /// Rows of facts, sidebar items, legends and sentences to be read.
+    pub body: Pixels,
+    /// Explanations, notes and the second line under a name.
     pub caption: Pixels,
+    /// Counts, badges and small headings.
     pub small_caption: Pixels,
+    pub card_label: Pixels,
     pub axis: Pixels,
 
     pub page_padding: Pixels,
@@ -330,12 +338,15 @@ impl Theme {
             mono: system_fonts().1.clone(),
             numbers: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
             figure: sz(34.),
-            panel_title: sz(13.),
-            card_label: sz(10.),
-            card_value: sz(15.),
-            caption: sz(11.),
-            small_caption: sz(10.),
-            axis: sz(9.),
+            large: sz(22.),
+            page_title: sz(17.),
+            card_value: sz(17.),
+            panel_title: sz(15.),
+            body: sz(13.),
+            caption: sz(12.),
+            small_caption: sz(11.),
+            card_label: sz(11.),
+            axis: sz(11.),
 
             page_padding: sz(20.),
             gap: sz(16.),

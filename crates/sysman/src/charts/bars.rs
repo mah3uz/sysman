@@ -43,7 +43,7 @@ pub fn bar<const N: usize>(
         .items_center()
         .gap(rem_px(8.))
         .rounded(rem_px(4.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .cursor_pointer()
         .when(bar.chosen, |d| d.bg(t.row_selected))
         .when(!bar.chosen, |d| d.hover(|d| d.bg(t.card)))

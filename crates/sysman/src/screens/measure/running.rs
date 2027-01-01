@@ -39,7 +39,7 @@ pub(super) fn what(id: &'static str, command: &str, folder: &std::path::Path, cx
                 .max_h(rem_px(COMMAND))
                 .overflow_y_scroll()
                 .font_family(t.mono.clone())
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .child(crate::ui::widgets::text::said(command.to_owned())),
         )
         .child(caption_said(format!("In {}", shown(folder)), cx))
@@ -121,7 +121,7 @@ impl Measure {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(t.panel_title)
+                    .text_size(t.body)
                     .font_weight(t.weight_semibold)
                     .child(crate::ui::widgets::text::said(which(going))),
             );

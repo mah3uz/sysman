@@ -289,7 +289,7 @@ impl CollectorForm {
                 .flex_col()
                 .items_start()
                 .gap(rem_px(4.))
-                .child(div().text_size(t.caption).child(line(text)))
+                .child(div().text_size(t.body).child(line(text)))
                 .children(control)
                 .into_any_element(),
         )
@@ -347,7 +347,7 @@ impl CollectorForm {
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .child(div().text_size(t.panel_title).child(said(title)))
+                                .child(div().text_size(t.body).child(said(title)))
                                 .child(
                                     div()
                                         .text_size(t.caption)

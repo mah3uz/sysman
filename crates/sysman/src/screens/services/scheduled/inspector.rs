@@ -244,7 +244,7 @@ impl Scheduled {
                     .flex_col()
                     .gap(rem_px(8.))
                     .child(state_line(colour, word, of, String::new(), cx))
-                    .child(div().text_size(t.caption).child(sentence(row, found)))
+                    .child(div().text_size(t.body).child(sentence(row, found)))
                     .children(matches!(row.item, Item::Job(_)).then(|| caption_said(DAEMON, cx)))
                     .children(self.failed_lines(i, row, cx))
                     .child(self.buttons(row, cx))
@@ -492,7 +492,7 @@ fn written(row: &Row, cx: &App) -> Option<Div> {
             .flex()
             .flex_col()
             .gap(rem_px(4.))
-            .child(mono(at, cx).text_size(t.small_caption))
+            .child(mono(at, cx).text_size(t.caption))
             .child(actions().child(open))
     } else {
         div()

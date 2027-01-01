@@ -197,7 +197,7 @@ impl Question {
             };
             let tick = Checkbox::new(kind)
                 .small()
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .label(name(kind))
                 .checked(on)
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -212,7 +212,7 @@ impl Question {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(12.))
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .child(div().flex_1().min_w_0().child(tick))
                 .child(
                     caption_said(goes, cx)
@@ -281,7 +281,7 @@ pub(super) fn line() -> Div {
 }
 
 fn word(text: &'static str, cx: &App) -> Div {
-    div().text_size(theme(cx).panel_title).child(said(text))
+    div().text_size(theme(cx).body).child(said(text))
 }
 
 fn field(input: &Entity<InputState>, name: &'static str, width: f32, cx: &App) -> Div {

@@ -146,7 +146,7 @@ fn status_chip(t: &Theme, text: impl Into<SharedString>, colour: Hsla) -> Div {
         .rounded_full()
         .bg(colour.opacity(0.14))
         .text_color(t.ink(colour))
-        .text_size(t.caption)
+        .text_size(t.small_caption)
         .font_weight(t.weight_medium)
         .whitespace_nowrap()
         .child(text.into())
@@ -188,7 +188,7 @@ fn kv(rows: Vec<(&str, Option<String>)>, t: &Theme) -> Div {
         .flex()
         .flex_col()
         .gap(rem_px(6.))
-        .text_size(rem_px(12.))
+        .text_size(t.body)
         .children(rows.into_iter().filter_map(|(label, value)| {
             Some(
                 div()
@@ -214,7 +214,7 @@ fn big(value: String, label: &str, colour: Hsla, t: &Theme) -> Div {
         .gap(px(1.))
         .child(
             div()
-                .text_size(rem_px(20.))
+                .text_size(t.large)
                 .font_weight(t.weight_semibold)
                 .text_color(t.ink(colour))
                 .font_features(t.numbers.clone())
@@ -222,7 +222,7 @@ fn big(value: String, label: &str, colour: Hsla, t: &Theme) -> Div {
         )
         .child(
             div()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .child(label.to_owned()),
         )
@@ -393,9 +393,7 @@ impl Hardware {
             .y(spec.y)
             .height(px(spec.height));
         if spec.unit == Unit::Celsius {
-            chart = chart.compact_axis(rem_px(40.).to_pixels(theme(cx).text_size.rem_size()), |v| {
-                format!("{:.0}°", TempUnit::current().convert(v))
-            });
+            chart = chart.compact_axis(rem_px(46.), |v| format!("{:.0}°", TempUnit::current().convert(v)));
         }
         for (data, colour, label) in lines {
             chart = chart.line(data, colour, label);
@@ -422,7 +420,7 @@ impl Hardware {
                 .flex_wrap()
                 .gap_x(px(14.))
                 .gap_y(px(4.))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .children(present.iter().map(|(p, colour, label)| {
                     div()
                         .flex()
@@ -496,7 +494,7 @@ impl Hardware {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(rem_px(18.))
+                            .text_size(t.large)
                             .font_weight(t.weight_semibold)
                             .child(node.title.clone()),
                     )
@@ -505,7 +503,7 @@ impl Hardware {
                             .into_iter()
                             .flatten()
                             .reduce(|a, b| if a == b { a } else { format!("{a} · {b}") })
-                            .map(|s| div().text_size(rem_px(12.)).text_color(t.text_secondary).child(s)),
+                            .map(|s| div().text_size(t.caption).text_color(t.text_secondary).child(s)),
                     )
                     .when(!chips.is_empty(), |d| {
                         d.child(
@@ -566,7 +564,7 @@ impl Hardware {
             .flex_row()
             .items_center()
             .gap(px(4.))
-            .text_size(rem_px(12.))
+            .text_size(t.body)
             .text_color(t.ink(t.blue))
             .cursor_pointer()
             .hover(|d| d.opacity(0.75))
@@ -650,7 +648,7 @@ impl Hardware {
                 .gap(px(1.))
                 .child(
                     div()
-                        .text_size(t.small_caption)
+                        .text_size(t.caption)
                         .font_weight(t.weight_semibold)
                         .pb(px(3.))
                         .child(title),
@@ -730,7 +728,7 @@ impl Hardware {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(6.))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .child("Idle")
                 .children(
@@ -787,17 +785,22 @@ impl Hardware {
         let best = ranking.iter().flatten().copied().max();
         let tree =
             pane(IconName::ListTree, "Topology and cache", None, cx)
-                .child(div().text_size(rem_px(12.)).font_weight(t.weight_medium).child(format!(
-                    "{} package{}, {} cores, {} threads",
-                    meta.topology.packages.unwrap_or(1),
-                    if meta.topology.packages.unwrap_or(1) == 1 {
-                        ""
-                    } else {
-                        "s"
-                    },
-                    meta.topology.cores.unwrap_or(meta.topology.threads),
-                    meta.topology.threads
-                )))
+                .child(
+                    div()
+                        .text_size(theme(cx).body)
+                        .font_weight(t.weight_medium)
+                        .child(format!(
+                            "{} package{}, {} cores, {} threads",
+                            meta.topology.packages.unwrap_or(1),
+                            if meta.topology.packages.unwrap_or(1) == 1 {
+                                ""
+                            } else {
+                                "s"
+                            },
+                            meta.topology.cores.unwrap_or(meta.topology.threads),
+                            meta.topology.threads
+                        )),
+                )
                 .children(groups.iter().map(|(i, cpus, l3)| {
                     let mut cores: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
                     let mut sorted = cpus.clone();
@@ -818,7 +821,7 @@ impl Hardware {
                                 .flex()
                                 .flex_row()
                                 .gap(rem_px(8.))
-                                .text_size(rem_px(12.))
+                                .text_size(theme(cx).body)
                                 .child(div().font_weight(t.weight_semibold).child(
                                     if meta.topology.l3_groups.is_empty() {
                                         "Cores".to_owned()
@@ -858,7 +861,7 @@ impl Hardware {
                         )
                 }))
                 .when(best.is_some(), |d| {
-                    d.child(div().text_size(t.small_caption).text_color(t.text_secondary).child(
+                    d.child(div().text_size(t.caption).text_color(t.text_secondary).child(
                         "Each chip is a core and its threads; orange marks the cores the firmware ranks fastest.",
                     ))
                 });
@@ -1032,7 +1035,7 @@ impl Hardware {
                             div()
                                 .flex()
                                 .flex_row()
-                                .text_size(rem_px(12.))
+                                .text_size(theme(cx).body)
                                 .child(div().flex_1().child(name))
                                 .child(
                                     div()
@@ -1085,12 +1088,7 @@ impl Hardware {
             let note = "GPUs drop to a slower link when idle to save power; the history shows when it trained up.";
             body.push(
                 pcie.children(self.trend("gpu-pcie", &gen_spec, cx))
-                    .child(
-                        div()
-                            .text_size(t.small_caption)
-                            .text_color(t.text_secondary)
-                            .child(note),
-                    )
+                    .child(div().text_size(t.caption).text_color(t.text_secondary).child(note))
                     .into_any_element(),
             );
         }
@@ -1109,7 +1107,7 @@ impl Hardware {
                     })
                     .child(
                         div()
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .child("Reasons the driver reports for holding clocks down, at this moment."),
                     )
@@ -1129,7 +1127,7 @@ impl Hardware {
             )
             .child(if procs.is_empty() {
                 div()
-                    .text_size(rem_px(12.))
+                    .text_size(theme(cx).caption)
                     .text_color(t.text_secondary)
                     .child("No processes are using this GPU.")
             } else {
@@ -1142,7 +1140,7 @@ impl Hardware {
                             .flex()
                             .flex_row()
                             .gap(rem_px(10.))
-                            .text_size(rem_px(12.))
+                            .text_size(theme(cx).body)
                             .font_features(t.numbers.clone())
                             .child(div().flex_1().min_w_0().truncate().child(p.comm.clone()))
                             .child(
@@ -1318,7 +1316,7 @@ impl Hardware {
         let fs_pane =
             pane(IconName::Folder, "File systems", Some(volumes.len().to_string()), cx).child(if volumes.is_empty() {
                 div()
-                    .text_size(rem_px(12.))
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .child("No mounted file systems on this drive.")
             } else {
@@ -1349,14 +1347,14 @@ impl Hardware {
                                     .child(self.link(format!("vol-{mount}"), mount.clone(), target, cx))
                                     .child(
                                         div()
-                                            .text_size(t.small_caption)
+                                            .text_size(t.caption)
                                             .text_color(t.text_tertiary)
                                             .child(format!("{} · {}", f.fstype, f.device)),
                                     )
                                     .child(div().flex_1())
                                     .child(
                                         div()
-                                            .text_size(t.small_caption)
+                                            .text_size(t.caption)
                                             .text_color(t.text_secondary)
                                             .font_features(t.numbers.clone())
                                             .child(format!("{} free of {}", gib(f.avail_bytes), gib(f.total_bytes))),
@@ -1366,7 +1364,7 @@ impl Hardware {
                             .when(f.mounts.len() > 1, |d| {
                                 d.child(
                                     div()
-                                        .text_size(t.small_caption)
+                                        .text_size(t.caption)
                                         .text_color(t.text_tertiary)
                                         .child(format!("Also at {}", f.mounts[1..].join(", "))),
                                 )
@@ -1681,16 +1679,25 @@ impl Hardware {
             ];
             let clean = errs.iter().all(|(_, v)| *v == 0);
             body.push(
-                pane(IconName::TriangleAlert, "Errors and drops", Some("since boot".into()), cx)
-                    .child(div().flex().flex_row().gap(rem_px(24.)).children(errs.map(|(l, v)| {
-                        big(v.to_string(), l, if v > 0 { t.orange } else { t.text }, t)
-                    })))
-                    .child(div().text_size(t.small_caption).text_color(t.text_secondary).child(if clean {
-                        "Nothing lost: the kernel has counted no errors or drops on this interface."
-                    } else {
-                        "Kernel counters since boot; drops are often harmless filtered traffic, errors point at the link."
-                    }))
-                    .into_any_element(),
+                pane(
+                    IconName::TriangleAlert,
+                    "Errors and drops",
+                    Some("since boot".into()),
+                    cx,
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(rem_px(24.))
+                        .children(errs.map(|(l, v)| big(v.to_string(), l, if v > 0 { t.orange } else { t.text }, t))),
+                )
+                .child(div().text_size(t.caption).text_color(t.text_secondary).child(if clean {
+                    "Nothing lost: the kernel has counted no errors or drops on this interface."
+                } else {
+                    "Kernel counters since boot; drops are often harmless filtered traffic, errors point at the link."
+                }))
+                .into_any_element(),
             );
         }
         let chips_on: Vec<String> = sample
@@ -1890,7 +1897,7 @@ impl Hardware {
                     div()
                         .flex()
                         .flex_row()
-                        .text_size(rem_px(12.))
+                        .text_size(theme(cx).body)
                         .child(div().flex_1().child("Swap"))
                         .child(
                             div()
@@ -1903,7 +1910,7 @@ impl Hardware {
         } else {
             swap = swap.child(
                 div()
-                    .text_size(rem_px(12.))
+                    .text_size(theme(cx).caption)
                     .text_color(t.text_secondary)
                     .child("No swap is configured."),
             );
@@ -2021,7 +2028,7 @@ impl Hardware {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(6.))
-                            .text_size(t.small_caption)
+                            .text_size(t.body)
                             .child(
                                 div()
                                     .flex_1()
@@ -2049,7 +2056,7 @@ impl Hardware {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(t.small_caption)
+                                .text_size(t.caption)
                                 .text_color(t.text_tertiary)
                                 .child(if unplugged {
                                     "Reads far outside any real temperature: nothing is connected here."
@@ -2082,7 +2089,7 @@ impl Hardware {
             cx,
         )
         .child(grid_rows)
-        .children(note.map(|n| div().text_size(t.small_caption).text_color(t.text_secondary).child(n)));
+        .children(note.map(|n| div().text_size(t.caption).text_color(t.text_secondary).child(n)));
         Page {
             vendor: Some(chip.split('/').next().unwrap_or(chip).to_owned()),
             chips,
@@ -2142,7 +2149,7 @@ impl Hardware {
                                 .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_size(rem_px(22.))
+                                        .text_size(t.large)
                                         .font_weight(t.weight_semibold)
                                         .font_features(t.numbers.clone())
                                         .child(d.size_mm.map_or("–".into(), |(w, h)| {
@@ -2151,14 +2158,14 @@ impl Hardware {
                                 )
                                 .child(
                                     div()
-                                        .text_size(t.small_caption)
+                                        .text_size(t.caption)
                                         .text_color(t.text_secondary)
                                         .child(format!("{} × {} pixels", d.width, d.height)),
                                 ),
                         )
                         .children(d.size_mm.map(|(w, h)| {
                             div()
-                                .text_size(t.small_caption)
+                                .text_size(t.caption)
                                 .text_color(t.text_tertiary)
                                 .font_features(t.numbers.clone())
                                 .child(format!("{w} × {h} mm"))
@@ -2217,7 +2224,7 @@ impl Hardware {
             .items_center()
             .gap(rem_px(6.))
             .pl(rem_px(depth as f32 * 16.))
-            .text_size(rem_px(12.))
+            .text_size(t.body)
             .when(depth > 0, |d| {
                 d.child(Icon::new(IconName::ChevronRight).xsmall().text_color(t.text_tertiary))
             })
@@ -2230,7 +2237,7 @@ impl Hardware {
             })
             .child(
                 div()
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_tertiary)
                     .child(address.to_owned()),
             );
@@ -2365,7 +2372,7 @@ impl Hardware {
                     )
                     .child(
                         div()
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .child("A link below its maximum is normal while idle; it trains up under load."),
                     )
@@ -2461,12 +2468,7 @@ impl Hardware {
                             .items_center()
                             .gap(px(4.))
                             .child(ring(charge.map(|c| c / 100.), colour(charge), t))
-                            .child(
-                                div()
-                                    .text_size(t.small_caption)
-                                    .text_color(t.text_secondary)
-                                    .child("Charge"),
-                            ),
+                            .child(div().text_size(t.caption).text_color(t.text_secondary).child("Charge")),
                     )
                 })
                 .when(health.is_some(), |d| {
@@ -2477,12 +2479,7 @@ impl Hardware {
                             .items_center()
                             .gap(px(4.))
                             .child(ring(health.map(|h| h / 100.), colour(health), t))
-                            .child(
-                                div()
-                                    .text_size(t.small_caption)
-                                    .text_color(t.text_secondary)
-                                    .child("Health"),
-                            ),
+                            .child(div().text_size(t.caption).text_color(t.text_secondary).child("Health")),
                     )
                 })
                 .child(kv(
@@ -2530,7 +2527,7 @@ impl Hardware {
                 pane(IconName::ChartLine, "History", None, cx)
                     .child(
                         div()
-                            .text_size(rem_px(12.))
+                            .text_size(t.caption)
                             .text_color(t.text_secondary)
                             .child("This device reports no charge level over time, so there is no history to chart."),
                     )

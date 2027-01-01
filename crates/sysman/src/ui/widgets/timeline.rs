@@ -410,7 +410,7 @@ pub fn span_line(
         .px(rem_px(4.))
         .py(px(2.))
         .rounded(rem_px(4.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .font_features(t.numbers.clone())
         .cursor_pointer()
         .map(|d| match selected {
@@ -569,7 +569,7 @@ pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<S
         .items_center()
         .gap(rem_px(6.))
         .pr(rem_px(10.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .child(
@@ -606,7 +606,7 @@ pub fn tip(i: usize, n: usize, cx: &App) -> Div {
         .bg(t.tooltip)
         .border_1()
         .border_color(t.hairline)
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .font_features(t.numbers.clone())
         .whitespace_nowrap()
 }

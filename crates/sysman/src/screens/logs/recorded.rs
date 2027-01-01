@@ -310,7 +310,7 @@ fn chart(
                 .flex_row()
                 .items_center()
                 .gap(rem_px(5.))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(colour))
                 .child(div().min_w_0().truncate().text_color(t.text_secondary).child(label))
                 .child(div().flex_1())
@@ -454,7 +454,7 @@ pub(super) fn charts(
                 .id((id, 4usize))
                 .min_w_0()
                 .truncate()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .child(format!("Why it ran: {why}"))
                 .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),

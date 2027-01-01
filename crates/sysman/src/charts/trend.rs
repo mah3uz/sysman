@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AnyView, App, Background, BorderStyle, Bounds, ContentMask, Context, CursorStyle, DispatchPhase,
     ElementId, Font, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Path, PathBuilder, Pixels, Point, Render, RenderOnce, Role,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Path, PathBuilder, Pixels, Point, Rems, Render, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, TextAlign, TextRun, TransformationMatrix,
     Window, canvas, div, fill, linear_color_stop, linear_gradient, outline, point, px, size,
 };
@@ -20,14 +20,14 @@ use crate::data::history::Bucket;
 use crate::ui::context::Link;
 use crate::ui::events::EventLook as _;
 use crate::ui::shell::{Tab, navigate};
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::range::{self, Period, Scope};
 
-pub const GUTTER: Pixels = px(56.);
-const AXIS_HEIGHT: Pixels = px(16.);
+pub const GUTTER: Rems = rem_px(66.);
+const AXIS_HEIGHT: Pixels = px(18.);
 const TOP_PAD: Pixels = px(6.);
-const LABEL_LINE: Pixels = px(12.);
+const LABEL_LINE: Pixels = px(14.);
 /// Events closer than this share one marker.
 const CLUSTER_PX: f32 = 20.;
 /// How near the pointer must come to a marker's rule to pick it.
@@ -298,7 +298,7 @@ struct Mark {
 }
 
 struct Built {
-    key: (u64, Bounds<Pixels>),
+    key: (u64, Bounds<Pixels>, Pixels),
     plot: Bounds<Pixels>,
     under: Vec<(Path<Pixels>, Background)>,
     over: Vec<(Path<Pixels>, Background)>,
@@ -331,7 +331,7 @@ pub struct TrendChart {
     fill: bool,
     relative: bool,
     height: Pixels,
-    gutter: Pixels,
+    gutter: Rems,
     y_label: Option<fn(f64) -> String>,
     scope: Option<Scope>,
     empty: Option<&'static str>,
@@ -451,7 +451,7 @@ impl TrendChart {
     }
 
     /// A narrower y-axis gutter with its own tick labels, for small multiples.
-    pub fn compact_axis(mut self, gutter: Pixels, label: fn(f64) -> String) -> Self {
+    pub fn compact_axis(mut self, gutter: Rems, label: fn(f64) -> String) -> Self {
         self.gutter = gutter;
         self.y_label = Some(label);
         self
@@ -472,9 +472,9 @@ impl TrendChart {
         (b.t as f64 + self.width_s / 2.).min(self.to)
     }
 
-    fn build(&self, bounds: Bounds<Pixels>) -> Built {
+    fn build(&self, bounds: Bounds<Pixels>, rem: Pixels) -> Built {
         let plot = Bounds::from_corners(
-            point(bounds.left() + self.gutter, bounds.top() + TOP_PAD),
+            point(bounds.left() + self.gutter.to_pixels(rem), bounds.top() + TOP_PAD),
             point(bounds.right() - px(1.), bounds.bottom() - AXIS_HEIGHT),
         );
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -491,7 +491,7 @@ impl TrendChart {
             f32::from(plot.bottom()) - f32::from(plot.size.height) * f
         };
         let mut built = Built {
-            key: (self.version, bounds),
+            key: (self.version, bounds, rem),
             plot,
             under: Vec::new(),
             over: Vec::new(),
@@ -713,17 +713,21 @@ fn paint_text(window: &mut Window, cx: &mut App, line: &gpui::ShapedLine, origin
 }
 
 impl TrendChart {
-    fn ensure_built(&self, bounds: Bounds<Pixels>) {
+    fn ensure_built(&self, bounds: Bounds<Pixels>, rem: Pixels) {
         let mut state = self.state.borrow_mut();
-        if state.built.as_ref().is_none_or(|b| b.key != (self.version, bounds)) {
-            state.built = Some(self.build(bounds));
+        if state
+            .built
+            .as_ref()
+            .is_none_or(|b| b.key != (self.version, bounds, rem))
+        {
+            state.built = Some(self.build(bounds, rem));
         }
     }
 
     /// Grid, lines and labels: everything but the hover cursor, which `paint_cursor_layer` draws over it.
     fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let ink = Ink::new(theme(cx));
-        self.ensure_built(bounds);
+        self.ensure_built(bounds, window.rem_size());
         let state = self.state.borrow();
         let built = state.built.as_ref().expect("built above");
         let plot = built.plot;
@@ -819,7 +823,7 @@ impl TrendChart {
 
     fn paint_cursor_layer(self, bounds: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, cx: &mut App) {
         let ink = Ink::new(theme(cx));
-        self.ensure_built(bounds);
+        self.ensure_built(bounds, window.rem_size());
         let state = self.state.borrow();
         let built = state.built.as_ref().expect("built above");
         let plot = built.plot;
@@ -1049,7 +1053,7 @@ fn paint_tip(
         .iter()
         .map(|(_, text, color)| shape(window, &ink.font, text.clone(), ink.caption, *color))
         .collect();
-    let row_h = px(15.);
+    let row_h = px(17.);
     let pad = px(8.);
     let text_w = shaped.iter().map(|l| l.width).fold(px(0.), |a, b| a.max(b));
     let box_size = size(text_w + pad * 2. + px(12.), row_h * shaped.len() as f32 + pad * 2.);

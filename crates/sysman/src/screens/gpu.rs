@@ -614,7 +614,7 @@ impl Gpu {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(t.panel_title)
+                            .text_size(t.page_title)
                             .font_weight(t.weight_semibold)
                             .child(self.pci.as_deref().map_or("GPU".into(), name)),
                     )
@@ -1037,7 +1037,7 @@ impl Gpu {
                                     .flex_row()
                                     .items_center()
                                     .gap(rem_px(8.))
-                                    .text_size(t.caption)
+                                    .text_size(t.body)
                                     .font_features(t.numbers.clone())
                                     .child(div().w(rem_px(24.)).flex_shrink_0().child(state.to_owned()))
                                     .child(div().flex_1().child(proportion(share, t.blue, cx)))
@@ -1118,7 +1118,7 @@ impl Gpu {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(7.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(div().flex_shrink_0().size(rem_px(9.)).rounded(px(2.)).bg(c.colour(t)))
                 .child(div().flex_shrink_0().child(c.label()))
                 .child(div().flex_1())
@@ -1175,7 +1175,7 @@ impl Gpu {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .font_weight(t.weight_medium)
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -1191,7 +1191,7 @@ impl Gpu {
                                 .font_features(t.numbers.clone())
                                 .child(
                                     div()
-                                        .text_size(t.caption)
+                                        .text_size(t.body)
                                         .font_weight(t.weight_medium)
                                         .child(p.util_pct.map_or("–".into(), |u| format!("{u:.0}%"))),
                                 )

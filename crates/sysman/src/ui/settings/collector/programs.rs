@@ -4,7 +4,7 @@ use sysman_config::Activity as Limits;
 use toml_edit::Item;
 
 use super::super::storage::since;
-use super::super::{ROW_LABEL, footnote, group, group_title, note_row, row};
+use super::super::{footnote, group, group_title, note_row, row};
 use super::CollectorForm;
 use crate::charts::format::{bytes, plural};
 use crate::data::deletion::Problem;
@@ -98,7 +98,7 @@ impl CollectorForm {
         let value = |text: String, cx: &Context<Self>| {
             let t = theme(cx);
             div()
-                .text_size(rem_px(ROW_LABEL))
+                .text_size(t.body)
                 .text_color(t.text_secondary)
                 .font_features(t.numbers.clone())
                 .child(said(text))

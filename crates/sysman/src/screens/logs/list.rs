@@ -317,7 +317,7 @@ pub(super) fn divider(text: String, bad: bool, cx: &App) -> Div {
         .items_center()
         .gap(rem_px(10.))
         .px(rem_px(14.))
-        .text_size(t.small_caption)
+        .text_size(t.caption)
         .text_color(if bad { t.ink(t.red) } else { t.text_secondary })
         .child(rule())
         .when(bad, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))

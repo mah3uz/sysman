@@ -94,7 +94,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                 .items_center()
                 .gap(rem_px(8.))
                 .pl(rem_px(INSET))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(
                     Icon::new(icon)
                         .size_3p5()

@@ -345,7 +345,7 @@ impl Logs {
                     .h(rem_px(19.))
                     .px(rem_px(4.))
                     .rounded(rem_px(4.))
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .when(mine, |d| d.bg(t.row_selected))
                     .when(!mine, |d| {
                         press(d, name, t.blue)
@@ -376,7 +376,7 @@ impl Logs {
                     )
                     .child(
                         mono(first, cx)
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .flex_1()
                             .min_w_0()
                             .truncate()

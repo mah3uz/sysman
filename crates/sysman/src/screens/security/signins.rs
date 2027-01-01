@@ -183,7 +183,7 @@ impl Security {
                     .flex_col()
                     .max_h(rem_px(ROW * MOST as f32))
                     .overflow_y_scroll()
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .font_features(t.numbers.clone())
                     .children(body),
             )

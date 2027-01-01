@@ -276,7 +276,7 @@ impl Logs {
             .flex_wrap()
             .items_center()
             .gap_x(rem_px(12.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary);
         // a short window has no room for both, and the way back from a slice has to stay
         let short = short(window);

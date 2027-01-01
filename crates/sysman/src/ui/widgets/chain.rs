@@ -68,7 +68,7 @@ pub fn chain(parts: &[Part], cx: &App) -> Div {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(6.))
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .font_weight(t.weight_medium)
                     .child(Icon::new(part.icon).xsmall().text_color(t.text_secondary))
                     .child(div().min_w_0().truncate().child(part.name.clone())),
@@ -78,7 +78,7 @@ pub fn chain(parts: &[Part], cx: &App) -> Div {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .when(failing, |d| d.text_color(t.ink(colour))),
             );

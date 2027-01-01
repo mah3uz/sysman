@@ -27,7 +27,7 @@ pub fn rows(
         .relative()
         .flex_1()
         .min_h_0()
-        .text_size(t.caption)
+        .text_size(t.body)
         .font_features(t.numbers.clone())
         .child(
             uniform_list(id, count, build)

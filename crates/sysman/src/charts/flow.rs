@@ -26,11 +26,11 @@ const MAX_FRAME_S: f64 = 0.25;
 const FADE_PX: f64 = 14.;
 /// Watts at which a flow counts as half saturated.
 const HALF_W: f64 = 25.;
-const LEFT_X: f32 = 56.;
-const SINK_WIDTH: f32 = 132.;
+const LEFT_X: f32 = 62.;
+const SINK_WIDTH: f32 = 150.;
 const HUB_SIZE: (f32, f32) = (86., 64.);
-const STACKED_HUB_SIZE: (f32, f32) = (132., 42.);
-const LINE: Pixels = px(14.);
+const STACKED_HUB_SIZE: (f32, f32) = (148., 46.);
+const LINE: Pixels = px(16.);
 
 /// A left-column node: an energy source such as the wall or the battery.
 pub enum Source {
@@ -384,9 +384,9 @@ impl EnergyFlow {
             secondary: t.text_secondary,
             box_fill: t.wash.opacity(0.07),
             box_line: t.wash.opacity(0.12),
-            caption: t.caption,
-            small: t.small_caption,
-            title: t.panel_title,
+            caption: t.body,
+            small: t.caption,
+            title: t.body,
             accent: t.orange,
         };
         let (ox, oy) = (f32::from(bounds.left()), f32::from(bounds.top()));
@@ -474,7 +474,7 @@ impl EnergyFlow {
                         &ink.bold,
                         title.clone(),
                         (ink.caption, ink.text),
-                        p((left + 24., at.1 - 7.)),
+                        p((left + 24., at.1 - 8.)),
                         TextAlign::Left,
                     );
                     text(
@@ -507,7 +507,7 @@ impl EnergyFlow {
                 &ink.bold,
                 name,
                 (ink.caption, ink.text),
-                p((at.0 + 23., at.1 - 7.)),
+                p((at.0 + 23., at.1 - 8.)),
                 TextAlign::Left,
             );
             text(

@@ -801,7 +801,7 @@ impl Groups {
                                 .gap(px(4.))
                                 .child(
                                     div()
-                                        .text_size(t.panel_title)
+                                        .text_size(t.body)
                                         .font_weight(t.weight_semibold)
                                         .child("No groups yet"),
                                 )
@@ -860,7 +860,7 @@ impl Groups {
                 .flex_col()
                 .child(
                     div()
-                        .text_size(rem_px(12.))
+                        .text_size(t.body)
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
@@ -899,7 +899,7 @@ impl Groups {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(rem_px(12.))
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .overflow_hidden()
                     .text_ellipsis()
@@ -975,7 +975,7 @@ impl Groups {
                 .items_end()
                 .child(
                     div()
-                        .text_size(t.panel_title)
+                        .text_size(t.body)
                         .font_weight(t.weight_semibold)
                         .font_features(t.numbers.clone())
                         .child(value),
@@ -1196,7 +1196,7 @@ impl Groups {
             .items_center()
             .h(rem_px(24.))
             .px(rem_px(6.))
-            .text_size(rem_px(12.))
+            .text_size(t.body)
             .font_weight(t.weight_semibold)
             .border_b_1()
             .border_color(t.hairline)
@@ -1210,7 +1210,7 @@ impl Groups {
                 .items_center()
                 .h(rem_px(26.))
                 .px(rem_px(6.))
-                .text_size(rem_px(12.))
+                .text_size(t.body)
                 .font_features(t.numbers.clone())
                 .when(k % 2 == 1, |d| d.bg(t.wash.opacity(0.03)))
                 .child(
@@ -1631,7 +1631,7 @@ impl Editor {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(6.))
-                    .text_size(rem_px(12.))
+                    .text_size(t.body)
                     .font_weight(t.weight_medium)
                     .font_features(t.numbers.clone())
                     .child(dot(tint, 7.))
@@ -1655,7 +1655,7 @@ impl Editor {
                             .gap(rem_px(8.))
                             .h(rem_px(24.))
                             .px(rem_px(8.))
-                            .text_size(rem_px(12.))
+                            .text_size(t.body)
                             .font_features(t.numbers.clone())
                             .when(k % 2 == 1, |d| d.bg(t.wash.opacity(0.03)))
                             .child(app_icon((*p).into(), &icons, 16.))
@@ -1743,7 +1743,7 @@ impl Render for Editor {
             .flex()
             .flex_col()
             .gap(rem_px(12.))
-            .text_size(t.panel_title)
+            .text_size(t.body)
             .child(
                 div()
                     .flex()

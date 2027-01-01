@@ -596,7 +596,7 @@ impl Shelf {
             ),
             None => (!b.note.is_empty()).then(|| {
                 div()
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .font_weight(t.weight_medium)
                     .child(b.note.clone())
             }),

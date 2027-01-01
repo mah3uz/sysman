@@ -591,7 +591,7 @@ impl FreeSpace {
                         .id("sum")
                         .role(Role::Label)
                         .aria_label(format!("{}: {} {unknown}", of.name, up_to(sum)))
-                        .child(div().text_size(t.small_caption).child("up to"))
+                        .child(div().text_size(t.caption).child("up to"))
                         .child(
                             div()
                                 .text_color(t.text)
@@ -662,13 +662,8 @@ impl FreeSpace {
                         .items_baseline()
                         .gap(rem_px(3.))
                         .font_features(t.numbers.clone())
-                        .child(
-                            div()
-                                .text_size(t.small_caption)
-                                .text_color(t.text_secondary)
-                                .child("up to"),
-                        )
-                        .child(div().text_size(t.panel_title).child(bytes(n as f64))),
+                        .child(div().text_size(t.caption).text_color(t.text_secondary).child("up to"))
+                        .child(div().text_size(t.body).child(bytes(n as f64))),
                 )
                 .child(
                     div().w_full().h(px(2.)).rounded_full().bg(t.text.opacity(0.08)).child(
@@ -739,13 +734,7 @@ impl FreeSpace {
             .flex()
             .flex_col()
             .gap(rem_px(1.))
-            .child(
-                div()
-                    .text_size(t.panel_title)
-                    .line_height(rem_px(17.))
-                    .truncate()
-                    .child(name),
-            )
+            .child(div().text_size(t.body).line_height(rem_px(17.)).truncate().child(name))
             .child(
                 div()
                     .text_size(t.caption)

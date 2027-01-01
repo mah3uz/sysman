@@ -216,7 +216,7 @@ impl DiskMap {
             .gap(rem_px(10.))
             .px(rem_px(16.))
             .py(rem_px(7.))
-            .text_size(t.panel_title)
+            .text_size(t.body)
             .font_weight(t.weight_semibold)
             .child(widths(self.header_cell(Col::Name, "Name", cx), Col::Name))
             .child(widths(self.header_cell(Col::Size, "Size", cx), Col::Size))
@@ -401,7 +401,7 @@ impl DiskMap {
                 )
                 .child(
                     div()
-                        .text_size(t.panel_title - px(1.))
+                        .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .font_features(t.numbers.clone())
                         .child(format!(

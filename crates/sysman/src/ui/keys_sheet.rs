@@ -83,7 +83,7 @@ fn group((title, rows): &(&'static str, Vec<Row>), cx: &App) -> Div {
         .gap(rem_px(7.))
         .child(
             div()
-                .text_size(t.caption)
+                .text_size(t.body)
                 .font_weight(t.weight_semibold)
                 .text_color(t.text_secondary)
                 .child(*title),
@@ -94,7 +94,7 @@ fn group((title, rows): &(&'static str, Vec<Row>), cx: &App) -> Div {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(12.))
-                .text_size(t.caption)
+                .text_size(t.body)
                 .child(div().flex_1().min_w_0().child(row.label))
                 .child(
                     div()

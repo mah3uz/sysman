@@ -21,7 +21,7 @@ pub fn tallies(cx: &App) -> Div {
             .min_h(rem_px(38.))
             .py(rem_px(6.))
             .px(rem_px(14.))
-            .text_size(t.caption)
+            .text_size(t.body)
             .font_features(t.numbers.clone()),
         t,
     )

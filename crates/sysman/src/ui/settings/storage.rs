@@ -5,7 +5,7 @@ use gpui::{
 use schema::history::{CRASH_LOG, History, KINDS, Kept};
 use sysman_config::{Connections, Retention};
 
-use super::{ROW_LABEL, footnote, group, group_title, row};
+use super::{footnote, group, group_title, row};
 use crate::charts::format::{bytes, plural};
 use crate::data::asks::count_and_size;
 use crate::data::deletion::Problem;
@@ -325,7 +325,7 @@ impl Storage {
 fn value(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
-        .text_size(rem_px(ROW_LABEL))
+        .text_size(t.body)
         .text_color(t.text_secondary)
         .font_features(t.numbers.clone())
         .child(said(text))
@@ -425,7 +425,7 @@ fn kind_row(part: &Part, cx: &App) -> AnyElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().text_size(rem_px(ROW_LABEL)).child(said(name(part.kind))))
+                .child(div().text_size(t.body).child(said(name(part.kind))))
                 .child(caption_said(about(part.kind), cx))
                 .children(
                     part.note
@@ -442,7 +442,7 @@ fn kind_row(part: &Part, cx: &App) -> AnyElement {
                 .font_features(t.numbers.clone())
                 .child(
                     div()
-                        .text_size(rem_px(ROW_LABEL))
+                        .text_size(t.body)
                         .when(part.bytes.is_none(), |d| d.text_color(t.text_secondary))
                         .child(said(part.bytes.map_or("Not counted yet".into(), |n| bytes(n as f64)))),
                 )

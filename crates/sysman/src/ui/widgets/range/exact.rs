@@ -178,12 +178,7 @@ impl Render for Form {
                 .flex()
                 .flex_col()
                 .gap(rem_px(3.))
-                .child(
-                    div()
-                        .text_size(t.small_caption)
-                        .text_color(t.text_secondary)
-                        .child(label),
-                )
+                .child(div().text_size(t.caption).text_color(t.text_secondary).child(label))
                 .child(
                     Input::new(input)
                         .small()
@@ -195,7 +190,7 @@ impl Render for Form {
         let short = |id: &'static str, label: &'static str| Button::new(id).outline().xsmall().label(label);
         let typed = self.typed(cx);
         let ready = typed.is_ok();
-        let says = div().flex().flex_col().gap(rem_px(3.)).text_size(t.caption);
+        let says = div().flex().flex_col().gap(rem_px(3.)).text_size(t.body);
         let says = match typed {
             Ok(typed) => {
                 let shown = |s: i64| clock(s as f64, "%a %-d %b %Y %H:%M:%S");
@@ -237,7 +232,7 @@ impl Render for Form {
             .child(labelled("From", &self.from))
             .child(labelled("To", &self.to))
             .child(says)
-            .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(HINT))
+            .child(div().text_size(t.caption).text_color(t.text_tertiary).child(HINT))
             .child(
                 div().flex().flex_row().justify_end().child(
                     Button::new("show-exact")

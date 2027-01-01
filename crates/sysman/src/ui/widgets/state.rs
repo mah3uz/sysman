@@ -100,7 +100,7 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
             .px(rem_px(14.))
             .py(rem_px(6.))
             .bg(t.orange.opacity(0.08))
-            .text_size(t.caption),
+            .text_size(t.body),
         t,
     )
     .child(Icon::new(icon).small().text_color(t.ink(t.orange)).flex_shrink_0())
@@ -130,7 +130,7 @@ pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
             .rounded(rem_px(4.))
             .bg(t.card)
             .font_family(t.mono.clone())
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .child(said(text.clone()))
             .into_any_element(),
         named(Button::new(text.clone()), "Copy the command")

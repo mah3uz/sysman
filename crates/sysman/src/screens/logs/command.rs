@@ -62,7 +62,7 @@ fn command_panel(asked: Command, cx: &gpui::App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(rem_px(8.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(
             div()
                 .font_weight(t.weight_semibold)

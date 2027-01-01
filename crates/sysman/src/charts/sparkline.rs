@@ -11,7 +11,7 @@ use crate::ui::theme::theme;
 
 pub const HEIGHT: Pixels = px(57.);
 /// Room above the line for the caption.
-const TOP: Pixels = px(15.);
+const TOP: Pixels = px(17.);
 
 /// Everything the built strokes depend on besides the data, which is compared by identity.
 type Key = ((f64, f64), f64, f64, Option<f64>, bool, Option<f64>, Bounds<Pixels>);

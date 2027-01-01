@@ -645,7 +645,7 @@ impl Connections {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(5.))
-                            .text_size(t.small_caption)
+                            .text_size(t.caption)
                             .child(dot(t.text_secondary, 4.))
                             .child("First contact")
                     }))

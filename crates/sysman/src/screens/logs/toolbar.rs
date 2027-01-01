@@ -49,7 +49,7 @@ impl Logs {
                 .items_center()
                 .gap(rem_px(7.))
                 .mr(rem_px(6.))
-                .text_size(t.panel_title)
+                .text_size(t.body)
                 .font_weight(t.weight_semibold)
                 .child(Icon::new(IconName::FileText).size_4().text_color(t.text_secondary))
                 .child("Logs")
@@ -353,7 +353,7 @@ impl Logs {
                 .gap(rem_px(14.))
                 .h(rem_px(STATUS_HEIGHT))
                 .px(rem_px(14.))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .font_features(t.numbers.clone()),
             t,

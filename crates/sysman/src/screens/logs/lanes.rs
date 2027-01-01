@@ -295,7 +295,7 @@ impl Logs {
             .flex_wrap()
             .items_center()
             .gap_x(rem_px(12.))
-            .text_size(t.small_caption)
+            .text_size(t.caption)
             .text_color(t.text_secondary)
             .child(legend::item(legend::band(t.blue.opacity(0.3)), "CPU 0–100%"))
             .child(legend::item(legend::line(t.orange), temperatures))

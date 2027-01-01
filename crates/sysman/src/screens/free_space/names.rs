@@ -85,7 +85,7 @@ fn one(i: usize, thrown: &Thrown, promised: bool, cx: &App) -> impl IntoElement 
         .flex_row()
         .items_center()
         .gap(rem_px(8.))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().child(name))
         .child(
             div()

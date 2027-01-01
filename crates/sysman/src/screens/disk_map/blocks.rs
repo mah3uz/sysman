@@ -366,7 +366,7 @@ impl DiskMap {
                     .gap_y(px(4.))
                     .px(rem_px(14.))
                     .pb(rem_px(8.))
-                    .text_size(t.small_caption)
+                    .text_size(t.body)
                     .text_color(t.text_secondary)
                     .children(legend.into_iter().map(|(label, c)| item(square(c), label))),
             )

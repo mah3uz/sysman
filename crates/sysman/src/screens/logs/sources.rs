@@ -90,7 +90,7 @@ impl Logs {
             let t = theme(cx);
             return div()
                 .px(rem_px(8.))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_tertiary)
                 .child("Reading boots…")
                 .into_any_element();
@@ -245,7 +245,7 @@ impl Logs {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .text_size(t.small_caption)
+                    .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
                     .child(
@@ -256,7 +256,7 @@ impl Logs {
                             .gap(rem_px(6.))
                             .child(
                                 div()
-                                    .text_size(t.caption)
+                                    .text_size(t.body)
                                     .font_weight(t.weight_semibold)
                                     .text_color(t.text)
                                     .child(model::boot_label(i, boots)),
@@ -437,7 +437,7 @@ fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElem
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.ink(colour))
                 .font_features(t.numbers.clone())
                 .child(model::off_time(older, newer)),

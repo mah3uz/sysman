@@ -2509,7 +2509,7 @@ impl Processes {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(5.))
-                    .text_size(t.small_caption)
+                    .text_size(t.body)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
                     .child(div().size(rem_px(8.)).rounded(px(2.)).bg(*color))
@@ -2762,7 +2762,7 @@ impl Processes {
                 .flex_col()
                 .gap(rem_px(2.))
                 .child(caption_said("If you end it", cx))
-                .child(div().text_size(t.caption).child(said(line)))
+                .child(div().text_size(t.body).child(said(line)))
         });
         let notes: Vec<String> = if e.complete {
             why.notes.iter().map(|n| sentence_case(n)).collect()
@@ -2981,7 +2981,7 @@ impl Processes {
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .text_size(t.small_caption)
+                .text_size(t.caption)
                 .text_color(t.text_secondary)
                 .child(dot(color, 6.))
                 .child(label)

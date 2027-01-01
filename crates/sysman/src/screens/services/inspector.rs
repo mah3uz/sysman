@@ -267,7 +267,7 @@ pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
             4 => Tone::Warning,
             _ => Tone::Quiet,
         };
-        let text = mono(l.message.clone(), cx).text_size(t.small_caption);
+        let text = mono(l.message.clone(), cx).text_size(t.caption);
         div()
             .flex()
             .flex_row()
@@ -469,7 +469,7 @@ impl Services {
                     .flex_col()
                     .gap(rem_px(8.))
                     .child(state_line(tone.colour(t), word, noun(u), String::new(), cx))
-                    .child(div().text_size(t.caption).child(sentence(u)))
+                    .child(div().text_size(t.body).child(sentence(u)))
                     .children(self.failed_lines(i, u, cx))
                     .child(self.buttons(i, u, cx))
                     .children(self.outcome(&i.id, cx)),
@@ -752,7 +752,7 @@ impl Services {
                     .flex()
                     .flex_row()
                     .gap(rem_px(8.))
-                    .text_size(t.caption)
+                    .text_size(t.body)
                     .child(
                         div()
                             .w(rem_px(FACT_LABEL))
@@ -791,9 +791,7 @@ impl Services {
             return None;
         }
         let t = theme(cx);
-        let rows = paths
-            .iter()
-            .map(|p| mono(p.clone(), cx).text_size(t.small_caption).min_w_0());
+        let rows = paths.iter().map(|p| mono(p.clone(), cx).text_size(t.caption).min_w_0());
         let (shown, name) = (paths.clone(), display_name(u));
         let open = action("services-file", IconName::FileText, "Show the text").on_click(move |_, window, cx| {
             let paths = shown.clone();

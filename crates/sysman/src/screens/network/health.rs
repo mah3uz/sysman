@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Div, Hsla, IntoElement, ParentElement, Pixels, SharedString, Styled, Task, div,
+    AnyElement, App, Context, Div, Hsla, IntoElement, ParentElement, Pixels, Rems, SharedString, Styled, Task, div,
     prelude::FluentBuilder, px,
 };
 use gpui_kit_assets::IconName;
@@ -46,7 +46,7 @@ const ENOUGH_PINGS: usize = 20;
 /// Below this one or two lost segments make a percent.
 const ENOUGH_SEGMENTS: f64 = 1000.;
 const CHART: Pixels = px(88.);
-const GUTTER: Pixels = px(40.);
+const GUTTER: Rems = rem_px(48.);
 const CELL: f32 = 216.;
 
 struct Journal {
@@ -739,7 +739,7 @@ fn cell(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(t.caption)
+                        .text_size(t.body)
                         .font_weight(t.weight_medium)
                         .truncate()
                         .child(title.into()),
@@ -757,7 +757,7 @@ fn cell(
                         .items_center()
                         .gap_x(rem_px(12.))
                         .children(value)
-                        .children(says.map(|s| s.text_size(t.small_caption).text_color(t.text_secondary))),
+                        .children(says.map(|s| s.text_size(t.caption).text_color(t.text_secondary))),
                 )
                 .child(chart)
                 .child(caption(normal, cx)),

@@ -1229,7 +1229,7 @@ fn banner(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         .bg(t.orange.opacity(0.14))
         .border_b_1()
         .border_color(t.orange.opacity(0.3))
-        .text_size(t.caption)
+        .text_size(t.body)
         .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(t.orange))
         .child(
             div()
@@ -1273,7 +1273,7 @@ fn first_look(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
             .px(t.page_padding)
             .py(rem_px(6.))
             .bg(t.panel)
-            .text_size(t.caption),
+            .text_size(t.body),
         t,
     )
     .child(

@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 
-use super::{POLL, ROW_LABEL, Settings, Tab, Target, group, group_title, revealed};
+use super::{POLL, Settings, Tab, Target, group, group_title, revealed};
 use crate::data::live::Conn;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::bullet;
@@ -224,10 +224,7 @@ pub(super) fn padded(cx: &gpui::App) -> Div {
 /// A name with its value at the right, and small beside it what it is called by those who know such things.
 pub(super) fn heading(name: &'static str, known_as: &'static str, value: Div, cx: &gpui::App) -> Div {
     let t = theme(cx);
-    let known_as = div()
-        .text_size(t.small_caption)
-        .text_color(t.text_tertiary)
-        .child(known_as);
+    let known_as = div().text_size(t.caption).text_color(t.text_tertiary).child(known_as);
     let name = div()
         .flex_1()
         .flex()
@@ -243,7 +240,7 @@ pub(super) fn heading(name: &'static str, known_as: &'static str, value: Div, cx
         .flex_wrap()
         .items_center()
         .gap(rem_px(7.))
-        .text_size(rem_px(ROW_LABEL))
+        .text_size(t.body)
         .child(name)
         .child(value.flex_shrink_0())
 }
