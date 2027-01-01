@@ -1,4 +1,5 @@
 mod health;
+mod rail;
 
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring::stop;
@@ -22,7 +23,6 @@ use gpui_kit_assets::IconName;
 use schema::Sample;
 use schema::netinfo::Netinfo;
 use schema::series::escape;
-use schema::system::SystemMeta;
 
 use crate::charts::format::{Unit, bytes};
 use crate::charts::trend::{ChartState, TrendChart, YScale};
@@ -32,10 +32,11 @@ use crate::data::helper;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::link_drops::LinkDrop;
 use crate::data::live::Live;
-use crate::data::net::{self, Kind, counted, primary_route, retransmits_high, signal_quality, split_addresses};
+use crate::data::net::{self, Kind, counted, primary_route, signal_quality, split_addresses};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
 use crate::screens::network::health::Health;
+use crate::screens::network::rail::Rail;
 use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::Link;
@@ -53,13 +54,12 @@ use crate::ui::widgets::legend::legend_of;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{caption_label, expand, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
-use crate::ui::widgets::text::{caption, key_value};
+use crate::ui::widgets::text::caption;
 
 const BUCKETS: u32 = 120;
 /// Stored history is re-read this often; the live rings cover the newest 30 minutes in between.
 const RELOAD_S: f64 = 60.;
 const CHART_HEIGHT: f32 = 170.;
-const RAIL_CHART_HEIGHT: f32 = 100.;
 const ADAPTER_CHART_HEIGHT: f32 = 120.;
 
 const PREFIX: &str = "/net/interfaces/";
@@ -171,7 +171,6 @@ fn load(period: Period, now: f64) -> Result<Stored> {
 struct Charts {
     throughput: Rc<RefCell<ChartState>>,
     tcp: Rc<RefCell<ChartState>>,
-    sockets: Rc<RefCell<ChartState>>,
     adapter: Rc<RefCell<ChartState>>,
 }
 
@@ -194,6 +193,7 @@ pub struct Network {
     charts: Charts,
     expanded: Option<String>,
     health: Health,
+    rail: Rail,
     scroll: ScrollHandle,
     anchor: ScrollAnchor,
     /// The adapter a link asked for has yet to be scrolled to.
@@ -243,6 +243,7 @@ impl Network {
             #[cfg(not(debug_assertions))]
             expanded: None,
             health: Health::new(cx),
+            rail: Rail::new(cx),
             anchor: ScrollAnchor::for_handle(scroll.clone()),
             scroll,
             reveal: asked.is_some(),
@@ -394,10 +395,6 @@ fn rate(bps: Option<u64>) -> String {
     bps.map_or("–".into(), |v| Unit::BytesPerSec.format(v as f64))
 }
 
-fn per_sec(v: Option<f64>) -> String {
-    v.map_or("–".into(), |v| format!("{v:.0}/s"))
-}
-
 /// Arrow, value and uppercase caption, as in the header.
 fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
@@ -424,22 +421,13 @@ fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) 
         .child(caption_label(label, cx))
 }
 
-/// Caption over a value, for the rail.
-fn stat(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElement + use<> {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(caption_label(label, cx))
-        .child(
-            div()
-                .text_size(t.panel_title)
-                .font_weight(t.weight_semibold)
-                .font_features(t.numbers.clone())
-                .text_color(t.ink(color))
-                .child(value),
-        )
+fn glyph(kind: Kind) -> IconName {
+    match kind {
+        Kind::Wifi => IconName::Wifi,
+        Kind::Ethernet => IconName::EthernetPort,
+        Kind::Bridge => IconName::Layers,
+        Kind::Virtual => IconName::Waypoints,
+    }
 }
 
 /// One adapter as the screen shows it, joined from the live counters and the configuration snapshot.
@@ -724,12 +712,6 @@ impl Network {
         let expanded = self.expanded.as_deref() == Some(a.name);
         let addresses = a.info.map_or(&[][..], |i| i.addresses.as_slice());
         let (v4, v6) = split_addresses(addresses);
-        let glyph = match a.kind {
-            Kind::Wifi => IconName::Wifi,
-            Kind::Ethernet => IconName::EthernetPort,
-            Kind::Bridge => IconName::Layers,
-            Kind::Virtual => IconName::Waypoints,
-        };
         let glyph_colour = match (a.connected, a.kind) {
             (true, Kind::Wifi | Kind::Ethernet) => t.blue,
             _ => t.text_secondary,
@@ -846,7 +828,7 @@ impl Network {
                     .pt(rem_px(2.))
                     .flex()
                     .justify_center()
-                    .child(Icon::new(glyph).small().text_color(t.ink(glyph_colour))),
+                    .child(Icon::new(glyph(a.kind)).small().text_color(t.ink(glyph_colour))),
             )
             .child(
                 div()
@@ -1084,146 +1066,6 @@ impl Network {
         )
         .child(legend_of(&[(t.green, "Download"), (t.red, "Upload")], self.width_s, cx))
     }
-
-    fn configuration(&self, cx: &App) -> impl IntoElement {
-        let t = theme(cx);
-        let host = self
-            .live
-            .read(cx)
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get("system")?.info.clone())
-            .and_then(|info| serde_json::from_value::<SystemMeta>(info).ok())
-            .and_then(|s| s.host);
-        let netinfo = self.netinfo(cx);
-        let primary = netinfo.and_then(|n| primary_route(&n.default_routes));
-        let mut rows = vec![
-            key_value("Host name", host.unwrap_or_else(|| "–".into()), t.text, cx),
-            key_value(
-                "Primary interface",
-                primary.and_then(|r| r.interface.clone()).unwrap_or_else(|| "–".into()),
-                t.text,
-                cx,
-            ),
-        ];
-        let routes = netinfo.map_or(&[][..], |n| n.default_routes.as_slice());
-        if routes.is_empty() {
-            rows.push(key_value("Default route", "–", t.text, cx));
-        }
-        for r in routes {
-            let mut value = r.gateway.clone().unwrap_or_else(|| "on link".into());
-            if let Some(iface) = &r.interface {
-                value.push_str(&format!(" via {iface}"));
-            }
-            if let Some(metric) = r.metric {
-                value.push_str(&format!(" · metric {metric}"));
-            }
-            rows.push(key_value("Default route", value, t.text, cx));
-        }
-        let dns = netinfo
-            .map(|n| n.dns.join(", "))
-            .filter(|d| !d.is_empty())
-            .unwrap_or_else(|| "–".into());
-        rows.push(key_value("DNS servers", dns, t.text, cx));
-        let count = rows.len();
-        section(IconName::Settings, "Configuration", cx).child(div().flex().flex_col().children(
-            rows.into_iter().enumerate().map(|(i, row)| {
-                div()
-                    .when(i + 1 < count, |d| d.border_b_1().border_color(t.hairline))
-                    .child(row.py(rem_px(6.)).text_size(t.body))
-            }),
-        ))
-    }
-
-    fn rail(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
-        let t = theme(cx);
-        let net = sample.and_then(|s| s.net.as_ref());
-        let tcp = net.map(|n| &n.tcp);
-        let seg_in = tcp.and_then(|t| t.tcp_in_segments_ps);
-        let seg_out = tcp.and_then(|t| t.tcp_out_segments_ps);
-        let retrans = tcp.and_then(|t| t.tcp_retransmits_ps);
-        let high = matches!((retrans, seg_out), (Some(r), Some(o)) if retransmits_high(r, o));
-        let retrans_text = match (retrans, seg_out) {
-            (Some(r), Some(o)) if o > 0. => format!("{r:.1}/s · {:.1}%", r / o * 100.),
-            (Some(r), _) => format!("{r:.1}/s"),
-            _ => "–".into(),
-        };
-        let sockets = net.map(|n| &n.sockets);
-        let count = |v: Option<u64>| v.map_or("–".into(), |v| v.to_string());
-        let row = || {
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_x(rem_px(20.))
-                .gap_y(rem_px(10.))
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(t.gap)
-            .child(
-                panel(IconName::ArrowLeftRight, "TCP", self.expand(Key::SegIn), cx)
-                    .child(
-                        row()
-                            .child(stat(
-                                "Established",
-                                tcp.and_then(|t| t.established).map_or("–".into(), |e| e.to_string()),
-                                t.text,
-                                cx,
-                            ))
-                            .child(stat("Segments in", per_sec(seg_in), t.blue, cx))
-                            .child(stat("Segments out", per_sec(seg_out), t.teal, cx))
-                            .child(stat(
-                                "Retransmits",
-                                retrans_text,
-                                if high { t.orange } else { t.text },
-                                cx,
-                            )),
-                    )
-                    .child(
-                        self.chart(&self.charts.tcp)
-                            .line(self.data(&Key::SegIn), t.blue, "Segments in")
-                            .line(self.data(&Key::SegOut), t.teal, "Segments out")
-                            .line(self.data(&Key::Retrans), t.orange, "Retransmits")
-                            .unit(Unit::Index)
-                            .y(YScale::Zero)
-                            .height(px(RAIL_CHART_HEIGHT)),
-                    )
-                    .child(caption(
-                        "Segments per second over all TCP connections. Retransmits turn orange above 1% of \
-                         segments sent, a sign of loss on the path.",
-                        cx,
-                    )),
-            )
-            .child(
-                panel(IconName::Plug, "Sockets", self.expand(Key::TcpSockets), cx)
-                    .child(
-                        row()
-                            .child(stat(
-                                "TCP in use",
-                                count(sockets.and_then(|s| s.tcp_in_use)),
-                                t.blue,
-                                cx,
-                            ))
-                            .child(stat(
-                                "UDP in use",
-                                count(sockets.and_then(|s| s.udp_in_use)),
-                                t.teal,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        self.chart(&self.charts.sockets)
-                            .line(self.data(&Key::TcpSockets), t.blue, "TCP")
-                            .line(self.data(&Key::UdpSockets), t.teal, "UDP")
-                            .unit(Unit::Index)
-                            .y(YScale::Zero)
-                            .height(px(RAIL_CHART_HEIGHT)),
-                    )
-                    .child(caption("Open sockets system-wide, from /proc/net/sockstat.", cx)),
-            )
-    }
 }
 
 impl Render for Network {
@@ -1256,8 +1098,7 @@ impl Render for Network {
                     .child(self.throughput(cx))
                     .child(self.health_panel(sample, cx))
                     .child(self.per_app_panel(sample, cx))
-                    .child(self.adapters_panel(sample, &this, cx))
-                    .child(self.configuration(cx)),
+                    .child(self.adapters_panel(sample, &this, cx)),
             ),
             div().id("network-rail").child(
                 div()

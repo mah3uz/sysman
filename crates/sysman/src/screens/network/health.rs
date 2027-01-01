@@ -116,6 +116,23 @@ impl Health {
         }
     }
 
+    /// What carries the traffic in place of the router's own adapter.
+    pub(super) fn around(&self) -> Option<&str> {
+        self.route.as_ref()?.around.as_deref()
+    }
+
+    /// The adapter of a default route that no router on the local network is at the end of.
+    pub(super) fn direct(&self) -> Option<&str> {
+        match &self.route.as_ref()?.way {
+            Way::Direct(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn nowhere(&self) -> bool {
+        self.route.as_ref().is_some_and(|r| r.way == Way::Nowhere)
+    }
+
     fn follow(&mut self, route: Route) {
         let to = match &route.way {
             Way::Router(r) => Some(r.clone()),

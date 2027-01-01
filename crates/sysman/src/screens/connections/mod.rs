@@ -1,7 +1,7 @@
 mod history;
 mod inspector;
-mod model;
-mod table;
+pub(super) mod model;
+pub(super) mod table;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -119,6 +119,7 @@ impl Kept {
     /// A link drops the old filters, which could hide what it points at.
     fn at(self, link: &Link) -> Self {
         let mut controls = Controls::default();
+        let mut port_controls = PortControls::default();
         let quoted = |field: &str, text: &str| format!("{field}:\"{}\"", text.replace('"', ""));
         let text = match &link.subject {
             Some(Subject::Process { comm, .. }) => quoted("app", comm),
@@ -132,15 +133,23 @@ impl Kept {
                 String::new()
             }
             Some(Subject::Port(port)) => format!("port:{port}"),
+            Some(Subject::Listening) => {
+                port_controls = PortControls {
+                    reachable: Some(true),
+                    proto: Some(Proto::Tcp),
+                };
+                String::new()
+            }
             _ => return self,
         };
         Self {
             show: match link.subject {
-                Some(Subject::Port(_)) => Show::Listening,
+                Some(Subject::Port(_) | Subject::Listening) => Show::Listening,
                 _ => Show::default(),
             },
             text,
             controls,
+            port_controls,
             flat: self.flat,
             sort: self.sort,
             port_sort: self.port_sort,

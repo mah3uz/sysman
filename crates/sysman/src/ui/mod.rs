@@ -161,6 +161,8 @@ gpui_kit_assets::icon_assets!(
         ArrowRight,
         Check,
         TriangleAlert,
+        ArrowDownUp,
+        DoorOpen,
     ]
 );
 

@@ -100,6 +100,11 @@ fn a_link_to_a_port_opens_what_listens_on_it(cx: &mut TestAppContext) {
     go(Tab::Network, View::Main, Subject::Port(8080).into(), cx);
     let kept = screen(&shell, cx).read_with(cx, |this, cx| this.keep(cx));
     assert_eq!((kept.show, kept.text.as_str()), (Show::Listening, "port:8080"));
+
+    go(Tab::Network, View::Connections, Subject::Listening.into(), cx);
+    let kept = screen(&shell, cx).read_with(cx, |this, cx| this.keep(cx));
+    assert_eq!((kept.show, kept.text.as_str()), (Show::Listening, ""));
+    assert_eq!(kept.port_controls.reachable, Some(true));
 }
 
 #[test]

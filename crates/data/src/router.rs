@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -12,6 +13,8 @@ const RTF_UP: u32 = 0x1;
 const RTF_GATEWAY: u32 = 0x2;
 const RTF_REJECT: u32 = 0x200;
 const ETHERNET: &str = "1";
+/// No link layer (WireGuard, IPsec), IP in IP, IPv6 in either, and GRE in either.
+const TUNNELS: [&str; 6] = ["65534", "768", "769", "776", "778", "823"];
 const PAYLOAD: &[u8; 16] = b"sysman router   ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +63,26 @@ fn neighbours(root: &Path, name: &str) -> Option<u32> {
     let mobile = read("uevent")?.lines().any(|l| l == "DEVTYPE=wwan");
     let local = read("type")?.trim() == ETHERNET && !mobile && !dir.join("tun_flags").exists();
     read("ifindex")?.trim().parse().ok().filter(|_| local)
+}
+
+/// Adapters that carry other traffic inside their own: VPNs and the like, whatever their names.
+pub fn tunnels() -> BTreeSet<String> {
+    tunnels_in(Path::new("/sys/class/net"))
+}
+
+fn tunnels_in(root: &Path) -> BTreeSet<String> {
+    let found = std::fs::read_dir(root).into_iter().flatten().flatten();
+    found
+        .filter(|e| {
+            let dir = e.path();
+            let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+            let mobile = read("uevent").lines().any(|l| l == "DEVTYPE=wwan");
+            // the tap of a virtual machine is part of a bridge
+            let tap = dir.join("tun_flags").exists() && !dir.join("master").exists();
+            tap || (TUNNELS.contains(&read("type").trim()) && !mobile)
+        })
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
 }
 
 fn choose(v4: &[DefaultRoute], v6: &[DefaultRoute], local: impl Fn(&str) -> Option<u32>) -> Route {
@@ -439,6 +462,27 @@ mod tests {
         for other in ["wg0", "wwan0", "tap0", "gone0"] {
             assert_eq!(neighbours(dir.path(), other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_tunnel_is_known_by_its_kind_and_not_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |name: &str, files: &[(&str, &str)]| {
+            let at = dir.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            files
+                .iter()
+                .for_each(|(f, text)| std::fs::write(at.join(f), text).unwrap());
+        };
+        add("office", &[("type", "65534\n")]);
+        add("home0", &[("type", "1\n"), ("tun_flags", "0x1002\n")]);
+        add("vnet0", &[("type", "1\n"), ("tun_flags", "0x1002\n"), ("master", "")]);
+        add("wwan0", &[("type", "65534\n"), ("uevent", "DEVTYPE=wwan\n")]);
+        add("enp5s0", &[("type", "1\n")]);
+        assert_eq!(
+            tunnels_in(dir.path()).into_iter().collect::<Vec<_>>(),
+            ["home0", "office"]
+        );
     }
 
     #[test]

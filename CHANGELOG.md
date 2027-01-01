@@ -125,6 +125,7 @@ A recorded history is converted in the background after the update, and sysman 0
   sent and received, for 7 days. On by default; the switch, the days kept and the stored size are in Settings, Collector.
 - **A program that opens a port to the network** is recorded and shown in recent events. A notification for it can be switched on
   in Settings → Alerts.
+- **The right side of Network** answers what people look for first: how this computer is connected, its addresses, router, DNS servers and VPN, how much data it used today and in the last 7 days, and which programs other devices can reach.
 - **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
 
 ### Disk

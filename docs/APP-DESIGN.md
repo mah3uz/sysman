@@ -604,8 +604,33 @@ window; throughput chart; session totals; "Is it slow, and where?" (below); Per-
 eBPF counters, else a helper hint); Adapters (glyph, name, Primary/Connected/No
 address capsules, IPv4/IPv6, MAC, rates, Wi-Fi signal; the chevron expands MTU,
 link speed, packets, errors, drops, state and the adapter's own chart, whose
-arrow opens its detail sheet); Configuration (host name, primary interface,
-default routes, DNS); rail with TCP and Sockets charts.
+arrow opens its detail sheet); rail (below).
+
+**Rail** (`screens/network/rail.rs`), what a person asks first at the top:
+
+- **Your connection**: one sentence that says how the computer is connected and at
+  what link speed, and nothing about how good that is. Then IPv4 and IPv6 address
+  with a copy button, adapter, Wi-Fi signal, every default route with the preferred
+  one first, DNS servers, host name and each VPN or tunnel that is up. A tunnel is
+  known by what the kernel says it is, not by its name. The router comes from the
+  kernel's route tables when the collector is silent; addresses are then its last
+  ones and the card says so, or that they are not known.
+- **Data used**: received and sent today, from local midnight, and in the last 7
+  days. Summed from the recorded rates minute by minute, over the adapters where
+  bytes leave the computer: what a VPN, bridge, bond or VLAN counts is counted
+  again below it. Read when the page opens and every 5 minutes. A period without
+  readings is a dash and "not recorded", never 0; "since" says when the history
+  begins later than the period.
+- **Open to the network**: TCP ports that another device can reach, with program
+  and registered port name, six at most and then "N more". Left out are ports only
+  this machine reaches, those on the addresses of its own containers and virtual
+  machines, and UDP, for the reason given under Connections. A row opens its port
+  in Connections, Listening, and "N more" the list of them. The collector is asked
+  when the page opens and every 30 s, never while paused. It is information: no
+  colour, no verdict, and one line that a firewall may still block them.
+- **TCP and sockets**: connections, segments and retransmits with their chart, and
+  the numbers of sockets in use. Each half has an arrow to its detail sheet.
+- In a narrow window the rail follows the main column in the same scroll.
 
 **Is it slow, and where?** (`screens/network/health.rs`) follows the way out:
 this computer, its router, the internet, then what went wrong over the chosen
