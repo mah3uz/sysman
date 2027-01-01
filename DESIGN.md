@@ -1666,8 +1666,9 @@ what the assistant does, it does with all the rights of the user.
   sysman finds programs. Where the assistant has modes, the asking one is set
   before the first message, also when the user's own is an automatic one, and
   the talk ends if it is refused, missing or reported to have changed. OpenCode
-  has no modes: rules that ask are added after the user's own, and nothing
-  confirms that it follows them. An assistant without a known way is listed as
+  has no modes: a policy makes a question of all that the user does not deny,
+  so it has no "Always allow", and nothing confirms that it follows the policy
+  (`experimental.tool.auto`; look at it again with each new version). An assistant without a known way is listed as
   found, not as hosted. Programs that another user could replace are passed
   over, and none is run just to be listed. The user's own allow rules count, as
   do those that "Always allow" adds.
