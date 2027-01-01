@@ -184,7 +184,7 @@ const paths = [
             <p class="mt-3">
               Crash reports come from systemd-coredump, which Debian and Ubuntu do not install by default;
               without it, crashes still show up from the kernel’s segfault lines. Package history in Logs is read
-              from pacman, apt/dpkg, dnf and zypper. On openSUSE only root may read zypper’s, so there it needs the
+              from pacman, apt/dpkg, dnf and zypper, and on NixOS from its generations. On openSUSE only root may read zypper’s, so there it needs the
               optional helper.
             </p>
           </div>

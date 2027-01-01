@@ -193,7 +193,8 @@ fn package_history(from_us: u64, cancel: &AtomicBool) -> Result<Vec<Transaction>
             &jiff::tz::TimeZone::system(),
         ));
     }
-    packages::read_history(from_us, |r| super::ask_zypper(r, cancel))
+    let nix_store = crate::changes::nix_store(cancel);
+    packages::read_history(from_us, |r| super::ask_zypper(r, cancel), &nix_store)
 }
 
 /// Hash of the source and the first KiB of the message: what makes two entries "the same message".
@@ -450,6 +451,7 @@ impl Builder {
             Manager::Apt => "apt",
             Manager::Dnf => "dnf",
             Manager::Zypp => "zypper",
+            Manager::Nix => "nix",
         };
         let row = Row {
             t_us: t.start_us,

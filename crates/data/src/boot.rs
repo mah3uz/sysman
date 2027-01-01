@@ -326,7 +326,9 @@ pub fn read_trend() -> Result<Vec<Recorded>, String> {
     let entries = startup_entries().map_err(|e| format!("The journal could not be read ({e})."))?;
     let mut boots = recorded(&entries);
     if let Some(first) = boots.first() {
-        let history = packages::read_history(first.started_us(), |r| ask_zypper(r, &AtomicBool::new(false)))
+        let cancel = AtomicBool::new(false);
+        let nix_store = crate::changes::nix_store(&cancel);
+        let history = packages::read_history(first.started_us(), |r| ask_zypper(r, &cancel), &nix_store)
             .map_err(|e| e.to_string())?;
         add_changes(&mut boots, &history);
     }
