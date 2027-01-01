@@ -166,8 +166,10 @@ fn listening(found: &Listeners) -> Open {
     all.read(&Reading::default(), &found.listeners, found.holders_error.as_deref());
     all.rebuild();
     let in_order = all.lines.iter().map(|&i| &all.all[i]);
+    // above these the system's list names ports after programs that hardly anyone runs
+    let usual = |p: &Port| service(p.proto, p.port).filter(|_| p.port < 1024);
     Open {
-        ports: in_order.map(|p| (p.clone(), service(p.proto, p.port))).collect(),
+        ports: in_order.map(|p| (p.clone(), usual(p))).collect(),
         unseen: found.holders_error.clone(),
     }
 }
