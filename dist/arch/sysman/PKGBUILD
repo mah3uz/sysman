@@ -23,7 +23,7 @@ install=sysman.install
 # makepkg's LTO turns the bundled SQLite into GCC bitcode that Rust's linker cannot read
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('e330ba540457b17115b0dc3b7a02db00c4d7ff8b537c67b30099de88431b8da9')
 
 prepare() {
   cd "$pkgname-$pkgver"

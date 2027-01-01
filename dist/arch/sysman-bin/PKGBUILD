@@ -21,7 +21,7 @@ provides=('sysman')
 conflicts=('sysman')
 install=sysman.install
 source_x86_64=("$url/releases/download/v$pkgver/sysman-$pkgver-arch-x86_64.tar.gz")
-sha256sums_x86_64=('SKIP')
+sha256sums_x86_64=('e7edbad63568234c43f3be4131039a17ea50dc7afd9af042af51d8e0d1145d98')
 
 package() {
   cp -a "sysman-$pkgver-arch-x86_64/usr" "$pkgdir/"
