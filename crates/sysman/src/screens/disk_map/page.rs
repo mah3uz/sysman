@@ -10,6 +10,7 @@ use gpui::{
     prelude::FluentBuilder, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -299,7 +300,7 @@ impl DiskMap {
             .children(parts.into_iter().enumerate().flat_map(|(i, part)| {
                 let id = part.or(hidden).unwrap_or(ROOT);
                 let text = part.map_or_else(|| "…".to_string(), name);
-                let said = format!("Go to {text}");
+                let said = format!("Go to {}", part.map_or_else(|| name(id), |_| text.clone()));
                 let crumb = div()
                     .id(("disk-map-crumb", i))
                     .px(rem_px(4.))
@@ -311,6 +312,10 @@ impl DiskMap {
                     crumb.font_weight(t.weight_semibold).text_color(t.text)
                 } else {
                     ring(crumb, t.blue)
+                        .when(part.is_none(), |d| {
+                            let said = SharedString::from(said.clone());
+                            d.tooltip(move |window, cx| Tooltip::new(said.clone()).build(window, cx))
+                        })
                         .role(Role::Button)
                         .aria_label(said)
                         .cursor_pointer()

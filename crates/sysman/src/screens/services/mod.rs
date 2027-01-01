@@ -31,6 +31,7 @@ pub use self::startup::Startup;
 
 use self::frame::{Frame, Framed};
 use self::list::{Col, Filter, Kind, Owner, Status, UnitRows};
+use crate::charts::format::plural;
 use crate::charts::trend::{ChartState, ago_label, clock, clock_ticks, relative_ticks};
 use crate::data::about::{About as What, Target};
 use crate::data::units::about::{self, About};
@@ -595,9 +596,15 @@ impl Services {
                     .rounded(rem_px(4.))
                     .when(known, |d| d.cursor_pointer().hover(|d| d.bg(t.card)))
                     .child(
-                        lane_label(IconName::CircleX, name, f.at.len().to_string(), t)
-                            .w(rem_px(labels))
-                            .flex_shrink_0(),
+                        lane_label(
+                            IconName::CircleX,
+                            name,
+                            f.at.len().to_string(),
+                            Some(plural(f.at.len(), "failure", "failures")),
+                            t,
+                        )
+                        .w(rem_px(labels))
+                        .flex_shrink_0(),
                     )
                     .child(
                         div()

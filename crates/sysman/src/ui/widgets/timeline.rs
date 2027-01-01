@@ -14,6 +14,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::sizes::{AXIS, BODY, line};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::mark::tipped;
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::rows::menu_by_key;
@@ -567,7 +568,14 @@ fn mark_width(pitch: f32) -> f32 {
     (pitch * 0.8).max(MARK_MIN)
 }
 
-pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<SharedString>, t: &Theme) -> Div {
+/// `said` is what the number counts, for a lane where the row does not say it.
+pub fn lane_label(
+    icon: IconName,
+    label: impl Into<SharedString>,
+    n: impl Into<SharedString>,
+    said: Option<String>,
+    t: &Theme,
+) -> Div {
     div()
         .h(rem_px(LANE))
         .flex()
@@ -578,13 +586,17 @@ pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<S
         .text_size(t.body)
         .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
-        .child(
-            div()
+        .child({
+            let n = div()
                 .text_size(t.small_caption)
                 .text_color(t.text_tertiary)
                 .font_features(t.numbers.clone())
-                .child(n.into()),
-        )
+                .child(n.into());
+            match said {
+                Some(said) => tipped(n, said).into_any_element(),
+                None => n.into_any_element(),
+            }
+        })
 }
 
 pub fn mark_tip((lane, bucket): (usize, usize), buckets: usize, text: impl Into<SharedString>, cx: &App) -> Div {

@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -1039,6 +1040,24 @@ fn divider(cx: &App) -> Div {
     div().h(t.hairline_width).bg(t.hairline)
 }
 
+/// The third card's line must not look like the second's.
+fn gpu_colour(i: usize, t: &Theme) -> Hsla {
+    match i {
+        0 => t.orange,
+        1 => t.purple,
+        _ => t.teal,
+    }
+}
+
+/// The driver's names for the two supply voltages of an AMD chip.
+fn rail_meaning(label: &str) -> Option<&'static str> {
+    match label {
+        "vddgfx" => Some("Graphics core"),
+        "vddnb" => Some("Memory and links"),
+        _ => None,
+    }
+}
+
 /// Label, a tiny sparkline where there is history, and the value.
 fn reading_row(
     label: impl Into<SharedString>,
@@ -1597,7 +1616,7 @@ impl Energy {
             keys.push((t.green, "CPU".to_owned()));
         }
         for (i, g) in snap.gpus.iter().enumerate() {
-            let colour = if i == 0 { t.orange } else { t.purple };
+            let colour = gpu_colour(i, t);
             chart = chart.line(self.series(&format!("gpu:{}", g.pci)).0, colour, short_gpu(&g.name));
             keys.push((colour, g.name.clone()));
         }
@@ -1675,7 +1694,7 @@ impl Energy {
                             .child(div().text_color(t.text_secondary).child("Charge"))
                             .child(div().flex_1())
                             .when(a.charging, |d| {
-                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.ink(t.green)))
+                                d.child(div().text_color(t.ink(t.green)).child("Charging"))
                             })
                             .child(
                                 Icon::new(if a.charging {
@@ -1856,13 +1875,20 @@ impl Energy {
                     );
             }
             for r in rails.iter().filter(|r| twin.is_none_or(|t| t.path != r.path)) {
-                block = block.child(reading_row(
+                let row = reading_row(
                     r.label.clone(),
                     reading_value(r),
                     text,
                     self.row_spark(&r.path, colour),
                     cx,
-                ));
+                );
+                block = match rail_meaning(&r.label) {
+                    Some(words) => block.child(
+                        row.id(SharedString::from(r.path.clone()))
+                            .tooltip(move |window, cx| Tooltip::new(words).build(window, cx)),
+                    ),
+                    None => block.child(row),
+                };
             }
             p = p.child(divider(cx)).child(block);
         }

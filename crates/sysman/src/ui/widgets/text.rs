@@ -71,7 +71,7 @@ pub fn body_said(text: impl Into<SharedString>, cx: &App) -> Div {
     sentence(cx).child(said(text))
 }
 
-fn exact(cx: &App) -> Div {
+pub fn exact(cx: &App) -> Div {
     let t = theme(cx);
     div().font_family(t.mono.clone()).text_size(t.caption)
 }

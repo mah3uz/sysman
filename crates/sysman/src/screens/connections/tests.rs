@@ -321,3 +321,16 @@ fn a_connection_just_opened_or_closed_says_so(cx: &mut TestAppContext) {
     let row = |with: &str| said.iter().any(|l| l.ends_with(with));
     assert!(row(", just opened") && row(", just closed"), "{said:?}");
 }
+
+#[test]
+fn a_missing_round_trip_blames_udp_only_where_all_of_it_is_udp() {
+    use schema::connections::Proto;
+
+    use super::table::no_tcp_figure;
+
+    assert_eq!(
+        no_tcp_figure([Proto::Udp].into_iter()),
+        "Only TCP connections have this"
+    );
+    assert_eq!(no_tcp_figure([Proto::Udp, Proto::Tcp].into_iter()), "Not known");
+}

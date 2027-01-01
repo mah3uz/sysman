@@ -19,8 +19,8 @@ use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
-use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::mark::{Tone, tipped};
 use crate::ui::widgets::timeline::{self, LANE, Lanes, brushable, lane_label, mark_at, mark_tip};
 
 const LABELS: f32 = 11.5 * BODY;
@@ -194,6 +194,12 @@ impl Logs {
             // the strip's width is known only once it has painted
             window.request_animation_frame();
         }
+        let dropped: Vec<_> = flags
+            .iter()
+            .zip(&chosen)
+            .filter(|(_, c)| width > 0. && c.is_none())
+            .map(|((f, [full, _], ..), _)| (*f, full.clone()))
+            .collect();
         let flags: Vec<_> = flags
             .into_iter()
             .zip(chosen)
@@ -235,7 +241,7 @@ impl Logs {
             let n: u64 = lanes
                 .get(li)
                 .map_or(0, |l| l.counts.iter().map(|&c| u64::from(c)).sum());
-            lane_label(category_icon(c), c.label(), thousands(n), t)
+            lane_label(category_icon(c), c.label(), thousands(n), None, t)
         });
         let flags = flags.into_iter().map(|(f, text, colour, right)| {
             div()
@@ -375,7 +381,22 @@ impl Logs {
                         .flex()
                         .flex_col()
                         .child(div().relative().h(rem_px(FLAGS)).children(flags))
-                        .child(div().relative().child(area).children(tip))
+                        .child(
+                            div()
+                                .relative()
+                                .child(area)
+                                .children(dropped.into_iter().map(|(f, words)| {
+                                    let line = div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(relative(f))
+                                        .ml(px(-3.))
+                                        .w(px(7.));
+                                    tipped(line, words)
+                                }))
+                                .children(tip),
+                        )
                         .child(timeline::ticks(model::ticks(from, to, &self.tz), cx).mt(rem_px(2.))),
                 ),
         )
