@@ -84,6 +84,7 @@ mod tests {
             kind,
             summary: "".into(),
             alert: alert.map(|(rule, active)| Alert {
+                entity: String::new(),
                 rule: rule.into(),
                 active,
             }),

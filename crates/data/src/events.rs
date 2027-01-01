@@ -77,6 +77,7 @@ pub struct Event {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Alert {
     pub rule: String,
+    pub entity: String,
     pub active: bool,
 }
 
@@ -195,6 +196,7 @@ fn query(history: &History, sql: &str, params: impl Params) -> Result<Option<Vec
             };
             let alert = matches!(kind, Kind::Alert | Kind::CriticalAlert).then(|| Alert {
                 rule: data["rule"].as_str().unwrap_or_default().to_string(),
+                entity: data["entity"].as_str().unwrap_or_default().to_string(),
                 // Only an explicit null, so a row we can't read is never pinned for good.
                 active: data.get("ended").is_some_and(Value::is_null),
             });

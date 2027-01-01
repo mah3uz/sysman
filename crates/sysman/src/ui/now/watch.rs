@@ -85,7 +85,7 @@ fn source() -> Option<Read> {
         return scene;
     }
     #[cfg(not(test))]
-    Some(crate::data::now::load)
+    Some(crate::data::now::load_and_forget)
 }
 
 impl Watch {

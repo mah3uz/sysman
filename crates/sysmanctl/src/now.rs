@@ -11,6 +11,7 @@ use crate::here::{Here, REFUSED};
 
 pub const HELP: &str = "sysmanctl now [--limit N] [--json]
 What needs attention now, worst first, with what shows it and a command that shows the same.
+What you dismissed is listed apart and does not count.
 Example: sysmanctl now";
 
 pub const LIMIT: usize = 10;
@@ -41,6 +42,7 @@ pub struct Data {
     pub verdict: String,
     pub items: Vec<Entry>,
     pub more: Option<More>,
+    pub dismissed: Vec<Entry>,
     pub checked: Vec<String>,
     pub not_read: Vec<NotRead>,
 }
@@ -248,6 +250,11 @@ fn data(now: &Now, limit: usize, tz: &TimeZone, failed: impl Fn(&str, bool) -> F
         verdict: verdict_name(now.verdict()).into(),
         items,
         more,
+        dismissed: now
+            .dismissed
+            .iter()
+            .map(|item| entry(item, &Failure::default(), tz))
+            .collect(),
         checked: now
             .checked
             .iter()
@@ -283,6 +290,12 @@ fn text(data: &Data) -> String {
     }
     if let Some(more) = &data.more {
         let _ = writeln!(out, "{}", more.line());
+    }
+    if !data.dismissed.is_empty() {
+        out.push_str("Dismissed by the user:\n");
+        for item in &data.dismissed {
+            let _ = writeln!(out, "- {}", item.shown);
+        }
     }
     if !data.checked.is_empty() {
         let _ = writeln!(out, "Checked: {}.", data.checked.join(", "));
@@ -321,6 +334,7 @@ pub fn run(options: &Options) -> Report {
 #[cfg(test)]
 mod tests {
     use crate::common::tests::{HOSTILE, only_quoted};
+    use sysman_data::dismissed::{Dismissed, Until, failed_unit_key};
     use sysman_data::now::{Clock, Disks, Inputs, assess};
     use sysman_data::units::Listed;
 
@@ -352,6 +366,8 @@ mod tests {
                 ntp: true,
                 synced: true,
             }),
+            failed_at: Default::default(),
+            dismissed: Dismissed::default(),
         })
     }
 
@@ -397,6 +413,31 @@ mod tests {
             text.contains(&quoted.replace('"', "'")),
             "text and JSON say the same: {quoted}"
         );
+    }
+
+    #[test]
+    fn what_the_user_dismissed_is_told_apart_and_does_not_count() {
+        let mut now = made_up(&["web.service", "old.service"], false);
+        let mut all = Dismissed::default();
+        all.set(failed_unit_key("old.service"), Until::Never);
+        let (hidden, left) = now
+            .items
+            .drain(..)
+            .partition(|i| i.keys.iter().any(|k| all.until(k).is_some()));
+        (now.dismissed, now.items) = (hidden, left);
+        let text = shown(&now, Format::Text, None).text;
+        assert!(text.starts_with("1 thing needs attention.\n"), "{text}");
+        assert!(
+            text.contains("\nDismissed by the user:\n- old.service has failed\nChecked:"),
+            "{text}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&shown(&now, Format::Json, None).text).unwrap();
+        assert_eq!(json["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["dismissed"][0]["text"], "old.service has failed");
+        assert_eq!(json["dismissed"][0]["kind"], "failed_unit");
+        now.items.clear();
+        let json: serde_json::Value = serde_json::from_str(&shown(&now, Format::Json, None).text).unwrap();
+        assert_ne!(json["verdict"], "attention");
     }
 
     #[test]
@@ -467,6 +508,8 @@ mod tests {
                 to_us: AT,
                 behind: None,
             },
+            keys: Vec::new(),
+            state: None,
         };
         let full = Item {
             text: format!("{HOSTILE}: full in 2 days at this rate"),

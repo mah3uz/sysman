@@ -218,6 +218,7 @@ mod tests {
 
     fn event(rule: Option<&str>) -> (Tab, Link) {
         let alert = rule.map(|rule| Alert {
+            entity: String::new(),
             rule: rule.into(),
             active: false,
         });
@@ -257,6 +258,8 @@ mod tests {
                 to_us: US,
                 behind: None,
             },
+            keys: Vec::new(),
+            state: None,
         };
         let table: Vec<Row> = vec![
             (

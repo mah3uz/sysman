@@ -503,6 +503,8 @@ fn what_sysman_noticed_leads_to_an_answer_or_to_the_screen_that_has_it() {
         severity: Severity::Warning,
         text: "x".into(),
         target,
+        keys: Vec::new(),
+        state: None,
     };
     let times = || Target::Times {
         from_us: 1,
@@ -516,6 +518,7 @@ fn what_sysman_noticed_leads_to_an_answer_or_to_the_screen_that_has_it() {
             item(Kind::MemoryPressure, Target::None),
         ],
         checked: vec![],
+        ..Default::default()
     };
     let to: Vec<Tab> = noticed(Some(&now), &[]).iter().map(|n| n.to.0).collect();
     assert_eq!(to, [Tab::Ask, Tab::Logs, Tab::Ask]);

@@ -22,6 +22,8 @@ fn quiet() -> Inputs {
             ntp: true,
             synced: true,
         }),
+        failed_at: BTreeMap::new(),
+        dismissed: Dismissed::default(),
     }
 }
 
@@ -755,4 +757,189 @@ fn on_nixos_a_restart_waits_while_the_booted_kernel_is_not_the_current_one() {
         assert_eq!(restart_needed(made.path()), Ok(Some(Vec::new())), "{part}");
         point("current-system", part, "/nix/store/old");
     }
+}
+
+fn dump(t_us: u64, comm: &str) -> Entry {
+    entry(
+        t_us,
+        &[
+            ("MESSAGE_ID", ids::COREDUMP),
+            ("COREDUMP_COMM", comm),
+            ("COREDUMP_PID", "7"),
+        ],
+    )
+}
+
+const READ_US: u64 = (NOW * 1e6) as u64;
+
+fn put_away(items: &[Item], forever: bool) -> Dismissed {
+    let mut all = Dismissed::default();
+    items.iter().for_each(|i| i.dismiss(READ_US, forever, &mut all));
+    all
+}
+
+#[test]
+fn a_dismissed_crash_leaves_the_count_until_that_program_crashes_again() {
+    let read = |entries: Vec<Entry>, dismissed: &Dismissed| {
+        assess(Inputs {
+            journal: Ok(journal(entries)),
+            dismissed: dismissed.clone(),
+            ..quiet()
+        })
+    };
+    let first = read(vec![dump(10, "tool")], &Dismissed::default());
+    let all = put_away(&first.items, false);
+    let other = read(vec![dump(10, "tool"), dump(20, "cage")], &all);
+    assert_eq!(texts(&other), ["1 crash in the last 24 hours: cage"]);
+    assert_eq!(other.dismissed[0].text, "1 crash in the last 24 hours: tool");
+    let again = read(vec![dump(READ_US + 1, "tool")], &all);
+    assert_eq!(texts(&again), ["1 crash in the last 24 hours: tool"]);
+    let never = put_away(&first.items, true);
+    let never = read(vec![dump(READ_US + 1, "tool")], &never);
+    assert_eq!((never.items.len(), never.verdict()), (0, Verdict::Fine));
+    let mut restored = all.clone();
+    other.dismissed[0].restore(&mut restored);
+    assert_eq!(restored, Dismissed::default());
+}
+
+#[test]
+fn dismissed_sign_ins_are_not_counted_again() {
+    let wrong = |t| sshd(t, "Failed password for ann from 10.0.0.1 port 5 ssh2");
+    let read = |entries: Vec<Entry>, dismissed: Dismissed| {
+        assess(Inputs {
+            journal: Ok(journal(entries)),
+            dismissed,
+            ..quiet()
+        })
+    };
+    let all = put_away(&read(vec![wrong(10)], Dismissed::default()).items, false);
+    let later = read(vec![wrong(10), wrong(READ_US + 1)], all);
+    assert_eq!(
+        texts(&later),
+        ["1 failed sign-in with a wrong password in the last 24 hours"]
+    );
+    assert_eq!(later.dismissed.len(), 1);
+}
+
+#[test]
+fn a_dismissed_failure_is_back_when_the_service_fails_again() {
+    let read = |at: Option<u64>, dismissed: Dismissed| {
+        let id = Id {
+            name: "a.service".into(),
+            user: false,
+        };
+        assess(Inputs {
+            system_units: Ok(vec![Listed {
+                name: "a.service".into(),
+                active: "failed".into(),
+                ..Listed::default()
+            }]),
+            failed_at: at.map(|at| (id, at)).into_iter().collect(),
+            dismissed,
+            ..quiet()
+        })
+    };
+    let all = put_away(&read(Some(10), Dismissed::default()).items, false);
+    let same = read(Some(10), all.clone());
+    assert_eq!((same.verdict(), same.dismissed.len()), (Verdict::Fine, 1));
+    assert_eq!(read(Some(READ_US + 1), all.clone()).items.len(), 1);
+    assert_eq!(read(None, all).items.len(), 1, "it may have failed since");
+    let never = put_away(&same.dismissed, true);
+    assert_eq!(read(None, never).items, []);
+}
+
+#[test]
+fn a_dismissed_alert_is_back_when_it_is_raised_again() {
+    let read = |t: i64, dismissed: Dismissed| {
+        let alert = Event {
+            t,
+            kind: EventKind::Alert,
+            summary: "Disk almost full".into(),
+            alert: Some(events::Alert {
+                rule: "disk_space".into(),
+                entity: "/".into(),
+                active: true,
+            }),
+            port: None,
+            behind: None,
+        };
+        assess(Inputs {
+            alerts: Ok(Alerts {
+                active: vec![alert],
+                recording: true,
+            }),
+            dismissed,
+            ..quiet()
+        })
+    };
+    let all = put_away(&read(1, Dismissed::default()).items, false);
+    assert_eq!(read(1, all.clone()).items, []);
+    assert_eq!(read(NOW as i64 + 1, all).items.len(), 1);
+}
+
+#[test]
+fn dismissed_pressure_stays_away_while_it_goes_on_and_is_forgotten_when_over() {
+    let read = |readings: &[(f64, f64)], dismissed: &Dismissed| {
+        assess(Inputs {
+            pressure: Ok(pressure(readings)),
+            dismissed: dismissed.clone(),
+            ..quiet()
+        })
+    };
+    let warning: Vec<_> = (0..12).map(|i| (110. - 10. * f64::from(i), 45.)).collect();
+    let mild = put_away(&read(&warning, &Dismissed::default()).items, false);
+    let bad = put_away(&read(&[(0., 80.)], &Dismissed::default()).items, false);
+
+    let going_on = read(&[(20., 80.), (0., 80.)], &bad);
+    assert_eq!((going_on.items.len(), going_on.dismissed.len()), (0, 1));
+    assert_eq!(read(&warning, &bad).items, [], "better is not news");
+    assert_eq!(read(&[(0., 80.)], &mild).items.len(), 1, "worse is");
+    assert_eq!(going_on.over, [] as [String; 0]);
+    assert_eq!(read(&[(0., 0.)], &bad).over, ["memory-pressure/"]);
+}
+
+#[test]
+fn what_lasts_is_forgotten_once_seen_over_but_not_when_unread() {
+    let filling = || disks(volume(9., |d| 10. * GB + d * 5. * GB));
+    let lasting = || Inputs {
+        disks: filling(),
+        restart: Ok(Some(vec!["b".into(), "a".into()])),
+        clock: Ok(Clock {
+            ntp: true,
+            synced: false,
+        }),
+        ..quiet()
+    };
+    let seen = assess(lasting());
+    let all = put_away(&seen.items, false);
+    let same = assess(Inputs {
+        dismissed: all.clone(),
+        ..lasting()
+    });
+    assert_eq!((same.items.len(), same.dismissed.len()), (0, 3));
+    assert_eq!((same.verdict(), same.over.len()), (Verdict::Fine, 0));
+    let more = assess(Inputs {
+        restart: Ok(Some(vec!["c".into()])),
+        dismissed: all.clone(),
+        ..lasting()
+    });
+    assert_eq!(more.items.len(), 1, "something else needs the restart now");
+    let over = assess(Inputs {
+        dismissed: all.clone(),
+        ..quiet()
+    });
+    assert_eq!(over.over, ["disk//data", "restart/", "clock/"]);
+    let unread = assess(Inputs {
+        disks: Err("no".into()),
+        restart: Err("no".into()),
+        clock: Err("no".into()),
+        dismissed: all,
+        ..quiet()
+    });
+    assert_eq!(unread.over, [] as [&str; 0]);
+    let never = assess(Inputs {
+        dismissed: put_away(&seen.items, true),
+        ..quiet()
+    });
+    assert_eq!(never.over, [] as [&str; 0]);
 }
