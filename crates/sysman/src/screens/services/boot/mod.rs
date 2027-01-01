@@ -454,7 +454,7 @@ impl Boot {
                             true => d.min_w(rem_px(180.)),
                             false => d.min_w_0().truncate(),
                         }))
-                        .children(unfinished)
+                        .children(unfinished.filter(|_| open))
                         .children(compare),
                 )
                 .children(chart),
