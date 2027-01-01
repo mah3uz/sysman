@@ -9,6 +9,8 @@
   coloured code, each block with a copy button. Any text can be selected and copied, and a button copies a whole answer.
   Text flows in as it is written, and the mark of the assistant stands beside its name. An answer loads nothing from the
   network, and a link opens only when you click it.
+  opened or closed. Table heads with short words say what they stand for, a dash says why where it is known, cut text
+  is shown whole, and the legends of Boot Time and Scheduled stay in a narrow window.
 - **Laptops:** sysman now records what the whole computer draws, each battery's watts, the screen's brightness and how
   long the processor slept deeply, each where the hardware gives it (contributed by Airradda). Energy shows them on a
   laptop, and Explorer has a chart for each.

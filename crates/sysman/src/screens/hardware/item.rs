@@ -168,12 +168,14 @@ fn pane(icon: IconName, title: &str, aside: Option<String>, cx: &App) -> Div {
     )
 }
 
-/// Panels two to a row; an odd last one spans the row.
+/// Panels two to a row, or one where the window is narrow; an odd last one spans the row.
 fn grid(panels: Vec<AnyElement>, gap: gpui::Pixels) -> Div {
     let mut out = div().flex().flex_col().gap(gap);
-    let mut it = panels.into_iter().peekable();
+    let mut it = panels
+        .into_iter()
+        .map(|p| div().flex().flex_1().min_w(rem_px(300.)).child(p));
     while let Some(a) = it.next() {
-        let row = div().flex().flex_row().gap(gap).child(a);
+        let row = div().flex().flex_row().flex_wrap().gap(gap).child(a);
         out = out.child(match it.next() {
             Some(b) => row.child(b),
             None => row,
@@ -475,6 +477,7 @@ impl Hardware {
         let copy_text = super::node_text(c, node);
         let header = frame(cx)
             .flex_row()
+            .flex_wrap()
             .items_start()
             .gap(rem_px(14.))
             .child(
@@ -494,7 +497,7 @@ impl Hardware {
                     .flex_col()
                     .gap(rem_px(5.))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(180.))
                     .child(
                         div()
                             .text_size(t.large)
@@ -624,7 +627,7 @@ impl Hardware {
             ));
         }
         if let Some(gov) = &meta.governor {
-            chips.push(status_chip(t, gov.clone(), t.text_secondary));
+            chips.push(status_chip(t, format!("Policy {gov}"), t.text_secondary));
         }
 
         let mut body = Vec::new();
@@ -913,7 +916,7 @@ impl Hardware {
         let p = |f: &str| path(&["gpu", "devices", slot, f]);
         let mut chips = Vec::new();
         if let Some(d) = d {
-            chips.push(status_chip(t, format!("{} · {}", d.driver, d.backend), t.blue));
+            chips.push(status_chip(t, format!("Driver {} · {}", d.driver, d.backend), t.blue));
             if let Some(u) = d.util_pct {
                 chips.push(status_chip(t, format!("{u:.0}% busy"), t.green));
             }
@@ -928,10 +931,10 @@ impl Hardware {
                 chips.push(status_chip(t, Unit::Watts.format(w), t.orange));
             }
             if let Some(ps) = &d.pstate {
-                chips.push(status_chip(t, ps.clone(), t.purple));
+                chips.push(status_chip(t, format!("Performance state {ps}"), t.purple));
             }
             if let Some(ps) = &d.power_state {
-                chips.push(status_chip(t, format!("PCI {ps}"), t.text_secondary));
+                chips.push(status_chip(t, format!("Power state {ps}"), t.text_secondary));
             }
         }
         let mut body = Vec::new();
@@ -984,7 +987,7 @@ impl Hardware {
             .max(crit.unwrap_or(0.) * 1.02);
         let temp = Spec::new(Unit::Celsius, temp_lines)
             .y(YScale::Fixed(0., temp_axis_top(peak)))
-            .rule(crit, "crit", t.red);
+            .rule(crit, "Critical", t.red);
         let clocks = Spec::new(
             Unit::Count,
             vec![
@@ -1231,7 +1234,7 @@ impl Hardware {
         }
         if let Some(state) = sample.and_then(|s| s.storage.as_ref()?.devices.get(name)?.state.clone()) {
             let colour = if state == "live" { t.green } else { t.orange };
-            chips.push(status_chip(t, state, colour));
+            chips.push(status_chip(t, crate::screens::disk::controller(&state), colour));
         }
         if let Some(s) = smart {
             chips.push(status_chip(
@@ -1293,7 +1296,7 @@ impl Hardware {
         let temp = Spec::new(Unit::Celsius, temp_lines)
             .y(YScale::Fixed(0., temp_axis_top(peak)))
             .rule(max, "max", t.orange)
-            .rule(crit, "crit", t.red);
+            .rule(crit, "Critical", t.red);
         body.extend(
             [
                 self.chart_pane(IconName::ArrowDown, "Throughput", "drive-tput", tput, cx),
@@ -1567,7 +1570,7 @@ impl Hardware {
             ));
         }
         if let Some(d) = dev.and_then(|d| d.driver.clone()) {
-            chips.push(status_chip(t, d, t.purple));
+            chips.push(status_chip(t, format!("Driver {d}"), t.purple));
         }
         let signal = now
             .and_then(|n| n.signal_dbm)
@@ -1729,7 +1732,7 @@ impl Hardware {
                 .max(crit.unwrap_or(0.) * 1.02);
             let spec = Spec::new(Unit::Celsius, lines)
                 .y(YScale::Fixed(0., temp_axis_top(peak)))
-                .rule(crit, "crit", t.red);
+                .rule(crit, "Critical", t.red);
             body.extend(
                 self.chart_pane(IconName::Thermometer, "Card temperature", "net-temp", spec, cx)
                     .map(IntoElement::into_any_element),
@@ -1874,7 +1877,7 @@ impl Hardware {
             let spec = Spec::new(Unit::Celsius, lines)
                 .y(YScale::Fixed(0., temp_axis_top(peak)))
                 .rule(max, "max", t.orange)
-                .rule(crit, "crit", t.red);
+                .rule(crit, "Critical", t.red);
             if let Some(p) = self.chart_pane(IconName::Thermometer, "Module temperatures", "mem-dimm", spec, cx) {
                 let links = div()
                     .flex()
@@ -2015,7 +2018,7 @@ impl Hardware {
                 } else if r.kind == "in" {
                     spec = spec.y(YScale::Fit(0.05));
                 }
-                spec = spec.rule(r.max, "max", t.orange).rule(r.crit, "crit", t.red);
+                spec = spec.rule(r.max, "max", t.orange).rule(r.crit, "Critical", t.red);
                 div()
                     .flex()
                     .flex_col()
@@ -2324,12 +2327,12 @@ impl Hardware {
             chips.push(status_chip(t, c.clone(), t.blue));
         }
         if let Some(d) = &p.driver {
-            chips.push(status_chip(t, d.clone(), t.purple));
+            chips.push(status_chip(t, format!("Driver {d}"), t.purple));
         }
         if let Some(ps) = &p.power_state {
             chips.push(status_chip(
                 t,
-                ps.clone(),
+                format!("Power state {ps}"),
                 if ps == "D0" { t.green } else { t.text_secondary },
             ));
         }

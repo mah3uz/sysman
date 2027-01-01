@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render, Role,
-    StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder, px, relative,
+    KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder, px, relative,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -37,6 +37,7 @@ use crate::ui::views;
 use crate::ui::widgets::app_icon::{card, no_app_icon, room};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::folder::folder;
+use crate::ui::widgets::mark::tipped;
 use crate::ui::widgets::meter::{Part, named_meter, names};
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
@@ -45,6 +46,7 @@ use crate::ui::widgets::text::{body_said, footnote_said, said};
 use crate::ui::widgets::tick::tick;
 use crate::ui::widgets::toolbar::{status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector, layout};
+use gpui_component::tooltip::Tooltip;
 
 const DETAILS: Widths = Widths::new(384., 320., 600.);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -140,7 +142,7 @@ fn plain(glyph: IconName) -> AnyElement {
     no_app_icon(glyph, CARD)
 }
 
-fn beside(card: AnyElement, words: Div) -> Div {
+fn beside(card: AnyElement, words: Stateful<Div>) -> Div {
     div()
         .flex()
         .flex_row()
@@ -681,16 +683,19 @@ impl FreeSpace {
                         .child(div().text_size(t.caption).text_color(t.text_secondary).child("up to"))
                         .child(div().text_size(t.body).child(bytes(n as f64))),
                 )
-                .child(
-                    div().w_full().h(px(2.)).rounded_full().bg(t.text.opacity(0.08)).child(
-                        div()
-                            .h_full()
-                            .min_w(px(2.))
-                            .rounded_full()
-                            .bg(colour(group, t))
-                            .w(relative((n as f64 / self.largest(cx) as f64) as f32)),
+                .child(tipped(
+                    div().w_full().py(px(3.)).my(px(-3.)).child(
+                        div().w_full().h(px(2.)).rounded_full().bg(t.text.opacity(0.08)).child(
+                            div()
+                                .h_full()
+                                .min_w(px(2.))
+                                .rounded_full()
+                                .bg(colour(group, t))
+                                .w(relative((n as f64 / self.largest(cx) as f64) as f32)),
+                        ),
                     ),
-                ),
+                    "Compared with the largest here",
+                )),
         };
         let clicked = line.clone();
         div()
@@ -744,9 +749,12 @@ impl FreeSpace {
             }))
     }
 
-    fn words(name: String, says: String, cx: &App) -> Div {
+    fn words(name: String, says: String, cx: &App) -> Stateful<Div> {
         let t = theme(cx);
+        let whole = SharedString::from(format!("{name}\n{says}"));
         div()
+            .id("words")
+            .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
             .flex()
             .flex_col()
             .gap(rem_px(1.))

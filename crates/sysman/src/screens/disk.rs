@@ -147,6 +147,11 @@ fn busiest(disk: &schema::disk::Disk) -> Option<&str> {
         .map(|(name, _)| name.as_str())
 }
 
+/// The kernel's word for the drive's controller, which alone does not say what is live.
+pub fn controller(state: &str) -> String {
+    format!("Controller {state}")
+}
+
 /// A block device stacked on a disk, such as a dm-crypt or LVM node, with its `dm/name`.
 #[derive(Debug, Clone, PartialEq)]
 struct Holder {
@@ -1138,7 +1143,7 @@ impl Disk {
                 )
         };
         let medium = drive.map(|d| if d.rotational { "Rotational" } else { "Solid state" }.to_owned());
-        let state_label = state.clone().unwrap_or_else(|| "–".into());
+        let state_label = state.as_deref().map_or_else(|| "–".into(), controller);
         let state_tint = state_colour(state.as_deref(), t);
         let select = name.clone();
         hairline(
@@ -1217,15 +1222,19 @@ impl Disk {
                 .gap_x(rem_px(16.))
                 .gap_y(px(4.))
                 .text_size(t.body)
-                .child(live("R", Unit::BytesPerSec.format(device.read_bps as f64), t.blue))
-                .child(live("W", Unit::BytesPerSec.format(device.write_bps as f64), t.orange))
+                .child(live("Read", Unit::BytesPerSec.format(device.read_bps as f64), t.blue))
+                .child(live(
+                    "Write",
+                    Unit::BytesPerSec.format(device.write_bps as f64),
+                    t.orange,
+                ))
                 .child(live(
                     "IOPS",
                     Unit::Count.format(device.read_iops + device.write_iops),
                     t.text,
                 ))
-                .child(live("R lat", format!("{:.2} ms", device.read_await_ms), t.text))
-                .child(live("W lat", format!("{:.2} ms", device.write_await_ms), t.text))
+                .child(live("Read wait", format!("{:.2} ms", device.read_await_ms), t.text))
+                .child(live("Write wait", format!("{:.2} ms", device.write_await_ms), t.text))
                 .child(live(
                     "Busy",
                     format!("{:.0}%", device.busy_pct),

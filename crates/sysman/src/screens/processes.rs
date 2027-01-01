@@ -84,7 +84,7 @@ use crate::ui::widgets::ring;
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
-use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
+use crate::ui::widgets::table::{self, Col as _, Table, not_permitted, number, text};
 use crate::ui::widgets::text::{body_said, caption, caption_said, said};
 use crate::ui::widgets::toolbar::{inspector_button, toolbar};
 
@@ -209,6 +209,15 @@ impl Col {
     }
 }
 
+fn why_blank(col: Col) -> &'static str {
+    match col {
+        Col::Command => "It has no command line",
+        Col::Path => "It has no program file",
+        Col::MemPct => "The size of the memory is not known",
+        _ => "Not known",
+    }
+}
+
 impl table::Col for Col {
     fn key(self) -> &'static str {
         match self {
@@ -235,6 +244,21 @@ impl table::Col for Col {
             Self::Ppid => "ppid",
             Self::Change => "change",
         }
+    }
+
+    fn meaning(self) -> Option<&'static str> {
+        Some(match self {
+            Self::MemPct => "Of all the memory, the share it holds",
+            Self::Virtual => "Memory set aside, most of it not in use",
+            Self::Cpu => "100% is one processor thread in full use; it can pass that",
+            Self::Fds => "Open files and connections",
+            Self::NetRx => "Received per second",
+            Self::NetTx => "Sent per second",
+            Self::Nice => "How readily it gives way: 19 most, -20 least",
+            Self::Priority => "The order the system runs it in: lower runs first",
+            Self::Ppid => "The process that started it",
+            _ => return None,
+        })
     }
 
     fn label(self) -> &'static str {
@@ -1113,7 +1137,7 @@ impl table::Rows for ProcessRows {
             return div().into_any_element();
         };
         let t = theme(cx);
-        let dash = || absent(col, cx).into_any_element();
+        let dash = || table::absent_because(row_ix, col, why_blank(col), cx);
         let unreadable = || not_permitted(row_ix, col, cx);
         let count = |n: String| number(n, cx);
         let rate = |v: Option<u64>| v.map_or_else(unreadable, |n| count(Unit::BytesPerSec.format(n as f64)));

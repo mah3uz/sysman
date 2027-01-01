@@ -20,7 +20,7 @@ use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::inspector::{actions, section};
-use crate::ui::widgets::text::caption;
+use crate::ui::widgets::text::{caption, caption_said};
 use crate::ui::widgets::timeline::ends;
 
 /// How far either side of an entry the inspector's charts reach.
@@ -361,6 +361,14 @@ fn chart(
 }
 
 /// CPU, memory and CPU temperature (and the process's own memory, if any): in one row when `wide`, else two columns.
+fn lines_mean(marks: usize) -> Option<&'static str> {
+    match marks {
+        0 => None,
+        1 => Some("The line is this entry."),
+        _ => Some("The lines are the first and the last."),
+    }
+}
+
 pub(super) fn charts(
     id: &'static str,
     recorded: &Recorded,
@@ -441,6 +449,12 @@ pub(super) fn charts(
         .gap_x(rem_px(14.))
         .gap_y(rem_px(10.))
         .children(items);
+    let grid = div()
+        .flex()
+        .flex_col()
+        .gap(rem_px(3.))
+        .child(grid)
+        .children(lines_mean(recorded.ask.marks.len()).map(|words| caption_said(words, cx)));
     let Some(why) = data.why.clone() else {
         return grid.into_any_element();
     };
@@ -550,5 +564,12 @@ mod tests {
         let long = Ask::over(0, 36_000, None);
         assert_eq!(long.span, (-7_200, 43_200));
         assert_eq!(long.at(), 36_000);
+    }
+
+    #[test]
+    fn the_lines_of_the_charts_are_named_by_how_many_there_are() {
+        assert_eq!(lines_mean(0), None);
+        assert_eq!(lines_mean(1), Some("The line is this entry."));
+        assert_eq!(lines_mean(2), Some("The lines are the first and the last."));
     }
 }

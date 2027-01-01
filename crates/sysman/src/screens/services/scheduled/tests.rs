@@ -474,3 +474,18 @@ fn run_now_is_reached_from_the_palette_and_asks_first(cx: &mut TestAppContext) {
     );
     assert!(fake::asked().is_empty(), "nothing starts before the answer");
 }
+
+#[test]
+fn a_dash_says_why_by_what_the_row_is() {
+    use super::list::Col;
+
+    let idle = Row::timer(Timer {
+        active: false,
+        ..timer("backup")
+    });
+    assert_eq!(idle.why_blank(Col::Next), "The timer is off");
+    assert_eq!(Row::timer(timer("backup")).why_blank(Col::Next), "No next run is set");
+    let jobs = listed(&found(Vec::new(), cron("@reboot root /bin/true\n"), Vec::new()));
+    assert_eq!(jobs[0].why_blank(Col::Next), "It runs when the computer starts");
+    assert_eq!(jobs[0].why_blank(Col::Took), "How long a cron job runs is not recorded");
+}

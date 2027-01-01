@@ -385,14 +385,14 @@ impl Boot {
         let length = length.map_or_else(SharedString::default, |us| time(us).into());
         let lane = lane("boot-phases", label, length, bars, (before, after), cx);
         let (from, to) = axis.seconds();
-        let ticks = second_ticks(from, to, room);
+        let ticks = second_ticks(from, to, room - before - after);
         let drawn = (to > from && !boot.phases.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .child(lane)
                 .child(timeline::ticks(ticks, cx).ml(px(before)).mr(px(after)).mt(rem_px(2.)))
-                .when(room >= NARROW, |d| d.child(self.legend(boot, cx)))
+                .child(self.legend(boot, cx))
         });
         Some(hairline_bottom(
             div()
@@ -615,7 +615,7 @@ fn lane(
         .flex_row()
         .items_center()
         .child(
-            lane_label(IconName::Clock, label, length, theme(cx))
+            lane_label(IconName::Clock, label, length, None, theme(cx))
                 .w(px(before))
                 .pl(rem_px(12.))
                 .flex_shrink_0(),

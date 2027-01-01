@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::super::inspector::length;
-use super::super::list::Owner;
+use super::super::list::{Owner, YOUR_ACCOUNT};
 use crate::charts::trend::clock;
 use crate::data::cron::{self, Bad, Job, Started, When};
 use crate::data::desktop::{Program, Who};
@@ -21,9 +21,9 @@ use crate::screens::processes::wall_clock;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::{RowLooks, card, no_app_icon};
 use crate::ui::widgets::mark::ToneColour as _;
-use crate::ui::widgets::mark::{Tone, badge, status};
-use crate::ui::widgets::table::{self, absent, number, text};
-use crate::ui::widgets::text::mono;
+use crate::ui::widgets::mark::{Tone, badge_said, status};
+use crate::ui::widgets::table::{self, number, text};
+use crate::ui::widgets::text::exact;
 
 const WEEK_S: f64 = 6. * 86_400.;
 
@@ -337,6 +337,26 @@ impl Row {
             Status::Never => 2,
             Status::Any => 3,
             Status::Off => 4,
+        }
+    }
+
+    pub(super) fn why_blank(&self, col: Col) -> &'static str {
+        match (&self.item, col) {
+            (_, Col::Description) => "It has no description",
+            (Item::Bad(_), _) => "This line could not be read",
+            (Item::Skipped(..), _) => "This file is skipped",
+            (Item::Timer(t), Col::Next) if !t.active => "The timer is off",
+            (Item::Timer(_), Col::Next) => "No next run is set",
+            (Item::Job(j), Col::Next) => match j.when {
+                When::Reboot => "It runs when the computer starts",
+                When::Anacron { .. } => "Anacron sets no fixed time",
+                When::Folder(_) => "Its folder has no time of its own",
+                When::Cron(_) => "It is never due",
+            },
+            (Item::Timer(_), Col::Last) => "No run is on record",
+            (Item::Job(_), Col::Last) => "No run of it was found in the log",
+            (Item::Job(_), Col::Took) => "How long a cron job runs is not recorded",
+            _ => "Not known",
         }
     }
 
@@ -667,7 +687,7 @@ impl table::Rows for ScheduleRows {
         };
         let t = theme(cx);
         let (tone, word) = r.word();
-        let absent = || absent(col, cx).into_any_element();
+        let absent = || table::absent_because(row, col, r.why_blank(col), cx);
         let worded = |said: String| match said.is_empty() {
             true => absent(),
             false => text(said, t.text_secondary),
@@ -694,16 +714,15 @@ impl table::Rows for ScheduleRows {
                     None => no_app_icon(r.kind().icon(), ICON),
                 })
                 .child(div().min_w_0().truncate().child(r.name()))
-                .children(r.user().then(|| badge("user", t.text_secondary, cx).flex_shrink_0()))
+                .children(
+                    r.user()
+                        .then(|| badge_said("user", YOUR_ACCOUNT, t.text_secondary, cx).flex_shrink_0()),
+                )
                 .into_any_element(),
             Col::Schedule => worded(r.words()),
             Col::Original => match r.original() {
                 original if original.is_empty() => absent(),
-                original => mono(original, cx)
-                    .w_full()
-                    .truncate()
-                    .text_color(t.text_secondary)
-                    .into_any_element(),
+                original => table::cut(exact(cx).w_full().text_color(t.text_secondary), original).into_any_element(),
             },
             Col::Next => match r.next.first() {
                 Some(us) if r.status() == Status::Overdue => {

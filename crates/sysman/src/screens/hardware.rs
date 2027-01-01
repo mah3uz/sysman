@@ -39,6 +39,7 @@ use crate::ui::widgets::range::{Period, Ranges, Scope, period};
 use crate::ui::widgets::ring::{field_ring, press, stop};
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
+use crate::ui::widgets::table;
 
 /// Narrower than this, a card beside another breaks its values into single words.
 const TWO_CARDS: f32 = 42.;
@@ -693,22 +694,9 @@ impl Hardware {
                                     .flex_col()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(
-                                        div()
-                                            .text_size(t.body)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(node.title.clone()),
-                                    )
+                                    .child(table::cut(div().text_size(t.body), node.title.clone()))
                                     .children(node.subtitle.clone().map(|s| {
-                                        div()
-                                            .text_size(t.caption)
-                                            .text_color(t.text_secondary)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(s)
+                                        table::cut(div().text_size(t.caption).text_color(t.text_secondary), s)
                                     })),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Node(c, n), cx)))

@@ -1,8 +1,12 @@
 use std::cmp::Ordering;
 
 use gpui::App;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div,
+};
 use gpui_component::menu::PopupMenu;
+use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName;
 
 use crate::charts::format::bytes;
@@ -14,8 +18,8 @@ use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::service_icon;
 use crate::ui::widgets::mark::ToneColour as _;
-use crate::ui::widgets::mark::{Tone, badge, status};
-use crate::ui::widgets::table::{self, Col as _, absent, number, text};
+use crate::ui::widgets::mark::{Tone, badge_said, status};
+use crate::ui::widgets::table::{self, Col as _, absent_because, number, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Col {
@@ -55,6 +59,24 @@ impl Col {
     /// `room` in pixels at the standard text size.
     pub fn fitting(room: f32) -> Vec<Col> {
         table::fitting(&Self::ALL, &Self::NEEDED, 2, room)
+    }
+}
+
+pub const YOUR_ACCOUNT: &str = "Runs for your account, not for the whole system";
+
+/// systemd's own words for how a unit starts, said in a sentence.
+pub(super) fn explained(state: &str, user: bool) -> Option<SharedString> {
+    matches!(state, "static" | "indirect" | "generated" | "transient")
+        .then(|| units::starts(state, user).to_owned().into())
+}
+
+pub(super) fn why_blank(u: &Unit, col: Col) -> &'static str {
+    match col {
+        Col::Restarts if u.kind != "service" => "Only services are restarted",
+        Col::Since | Col::Restarts | Col::Cpu | Col::Memory if matches!(u.active.as_str(), "inactive" | "failed") => {
+            "It is not running"
+        }
+        _ => "Not known",
     }
 }
 
@@ -541,7 +563,7 @@ impl table::Rows for UnitRows {
                 let reading = div().text_color(t.text_tertiary).child("Reading…");
                 div().w_full().flex().justify_end().child(reading).into_any_element()
             }
-            _ => absent(col, cx).into_any_element(),
+            _ => absent_because(row, col, why_blank(u, col), cx),
         };
         match col {
             Col::State => {
@@ -563,7 +585,10 @@ impl table::Rows for UnitRows {
                 .min_w_0()
                 .child(service_icon(&u.name, Kind::of(&u.kind).icon(), &Icons::index(cx), 18.))
                 .child(div().min_w_0().truncate().child(display_name(u)))
-                .children(u.user.then(|| badge("user", t.text_secondary, cx).flex_shrink_0()))
+                .children(
+                    u.user
+                        .then(|| badge_said("user", YOUR_ACCOUNT, t.text_secondary, cx).flex_shrink_0()),
+                )
                 .into_any_element(),
             Col::Description => text(u.description.clone(), t.text_secondary),
             Col::Since => u
@@ -573,7 +598,17 @@ impl table::Rows for UnitRows {
             Col::Cpu => u.cpu_ns.map_or_else(absent, |ns| number(cpu_time(ns as f64 / 1e9), cx)),
             Col::Memory => u.memory.map_or_else(absent, |b| number(bytes(b as f64), cx)),
             Col::Enabled => match &u.file_state {
-                Some(state) => text(units::enabled(state).to_owned(), t.text_secondary),
+                Some(state) => match explained(state, u.user) {
+                    Some(meaning) => div()
+                        .id(("enabled", row))
+                        .w_full()
+                        .truncate()
+                        .text_color(t.text_secondary)
+                        .child(units::enabled(state).to_owned())
+                        .tooltip(move |window, cx| Tooltip::new(meaning.clone()).build(window, cx))
+                        .into_any_element(),
+                    None => text(units::enabled(state).to_owned(), t.text_secondary),
+                },
                 None => absent(),
             },
         }
