@@ -9,8 +9,12 @@ use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
 use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
+use crate::data::agent::local::NAME as LOCAL;
 use crate::data::assist::{Choice, none_found, report};
 use crate::data::logs::names::Names;
+use crate::ui::assistants::local::called;
+use crate::ui::assistants::one_of;
+use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
@@ -21,12 +25,14 @@ use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
-use crate::ui::widgets::permission::answers;
+use crate::ui::widgets::permission::{answers, note};
 use crate::ui::widgets::ring::{field_ring, tab_leaves};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, footnote_said};
 
 const LABEL: f32 = 124.;
+/// More names than this have no room beside each other in a narrow window.
+const BESIDE: usize = 3;
 
 /// The two parts of the first message, to be changed.
 pub struct Boxes {
@@ -84,6 +90,15 @@ impl Help {
         });
     }
 
+    /// With which model it is, where that is the user's own.
+    pub(super) fn in_full(&self, choice: &Choice, cx: &gpui::App) -> String {
+        let model = self.assistants.read(cx).local().filter(|_| choice.name == LOCAL);
+        match model.and_then(called) {
+            Some(model) => format!("{LOCAL} ({model})"),
+            None => choice.name.to_owned(),
+        }
+    }
+
     /// The way to an assistant, where the field below does not show it already.
     fn set_one_up(&self, cx: &Context<Self>) -> Option<Div> {
         let shown = !self.lacks_reader(cx);
@@ -100,15 +115,19 @@ impl Help {
             (_, None) => div().into_any_element(),
             (_, Some([])) => self.no_assistant(cx),
             (Some(choice), _) => {
-                let button = button("help-continue", format!("Continue with {}", choice.name), cx)
-                    .debug_selector(|| "help-continue".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.assistant.update(cx, |a, cx| {
-                            if let Some(asked) = a.talk.asked.last().cloned() {
-                                a.offer(&asked, cx);
-                            }
-                        });
-                    }));
+                let button = button(
+                    "help-continue",
+                    format!("Continue with {}", self.in_full(choice, cx)),
+                    cx,
+                )
+                .debug_selector(|| "help-continue".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.assistant.update(cx, |a, cx| {
+                        if let Some(asked) = a.talk.asked.last().cloned() {
+                            a.offer(&asked, cx);
+                        }
+                    });
+                }));
                 let says = "Your assistant can look further. You see what is sent first.";
                 inset
                     .child(step(true, "Was this not enough?", says, cx).flex_wrap().child(button))
@@ -205,20 +224,27 @@ impl Help {
         let all = assistant.choices().unwrap_or_default();
         let names: Vec<(&'static str, &'static str)> = all.iter().map(|c| (c.name, c.name)).collect();
         let this = cx.entity().downgrade();
+        let choose = move |name: &'static str, cx: &mut gpui::App| {
+            this.update(cx, |this, cx| {
+                this.assistant.update(cx, |a, cx| a.choose(name, cx));
+            })
+            .ok();
+        };
+        let narrow = stacked_in(self.across, window);
         let pick = (names.len() > 1).then(|| {
-            segmented(
-                "help-who",
-                names,
-                &name,
-                move |name, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.assistant.update(cx, |a, cx| a.choose(name, cx));
-                    })
-                    .ok();
-                },
-                cx,
-            )
-            .flex_shrink_0()
+            if narrow && names.len() > BESIDE {
+                return one_of(
+                    "help-who",
+                    "Assistant",
+                    name,
+                    all.iter().map(|c| c.name).collect(),
+                    choose,
+                )
+                .into_any_element();
+            }
+            segmented("help-who", names, &name, move |name, _, cx| choose(name, cx), cx)
+                .flex_shrink_0()
+                .into_any_element()
         });
         let problem = offer.problem.as_ref().or(offer.choice.problem());
         let problem = problem.map(|p| {
@@ -229,8 +255,13 @@ impl Help {
                 p.text.clone(),
                 cx,
             )
+            .when(name == LOCAL, |d| {
+                let other = button("help-model", "Choose a model", cx)
+                    .debug_selector(|| "help-model".into())
+                    .on_click(|_, _, cx| settings::open_assistants(cx));
+                d.flex_wrap().child(other.my_auto())
+            })
         });
-        let narrow = stacked_in(self.across, window);
         let row = |title: &'static str, value: AnyElement| {
             div()
                 .flex()
@@ -244,7 +275,13 @@ impl Help {
                 .child(div().min_w_0().when(!narrow, |d| d.flex_1()).child(value))
         };
         let shared = offer.choice.shared().into_iter();
-        let shared = shared.map(|s| row(s.title, body_said(s.text, cx).into_any_element()));
+        let shared = shared.map(|s| {
+            let (text, caution) = apart(&s.text);
+            let caution = caution.map(|text| note(IconName::TriangleAlert, Some(t.orange), text.to_owned(), cx));
+            let text = body_said(text.to_owned(), cx);
+            let all = div().flex().flex_col().gap(rem_px(5.)).child(text).children(caution);
+            row(s.title, all.into_any_element())
+        });
         let shared: Vec<Div> = shared.collect();
         let facts = facts_card(cx).children(shared);
         let also = self.is_opened(Open::Also);
@@ -293,7 +330,12 @@ impl Help {
             })
             .children(self.tray(window, cx).map(|tray| tray.px(rem_px(4.)).pt(rem_px(4.))))
             .child(actions().ml_0().children(self.adding(true, cx)));
-        let title = headline(IconName::Share, t.blue, format!("What you share with {name}"), cx);
+        let title = headline(
+            IconName::Share,
+            t.blue,
+            format!("What you share with {}", self.in_full(&offer.choice, cx)),
+            cx,
+        );
         frame(cx)
             .id("help-offer")
             .child(title.when(narrow, |d| d.flex_wrap()).children(pick))
@@ -310,8 +352,10 @@ impl Help {
         let assistant = self.assistant.read(cx);
         let Some(offer) = &assistant.offer else { return div() };
         let files = assistant.tray.to_send(assistant.sees());
-        let ready =
-            !offer.whole().is_empty() && offer.choice.problem().is_none() && files.is_some_and(|files| files.is_ok());
+        let ready = !offer.whole().is_empty()
+            && offer.choice.problem().is_none()
+            && !assistant.waits_for_model(cx)
+            && files.is_some_and(|files| files.is_ok());
         let send: SharedString = format!("Send to {}", offer.choice.name).into();
         let not_now = button("help-not-now", "Not now", cx)
             .debug_selector(|| "help-not-now".into())
@@ -349,6 +393,14 @@ impl Help {
             [not_now.into_any_element(), go.into_any_element()],
         )
     }
+}
+
+/// What is known against an assistant stands after the promise that it asks.
+pub(super) fn apart(text: &str) -> (&str, Option<&str>) {
+    const ASKS: &str = " asks you.";
+    let end = text.find(ASKS).map_or(text.len(), |at| at + ASKS.len());
+    let (text, caution) = text.split_at(end);
+    (text, Some(caution.trim()).filter(|caution| !caution.is_empty()))
 }
 
 fn reported(asked: &Asked) -> Option<String> {

@@ -10,6 +10,7 @@ use super::asking::Asking;
 use super::kept::{Aside, Desk, EVERY};
 use super::tray::{self, Source, Tray};
 use super::{Asked, AtWork, POLL, Question, Reply, so_far, written};
+use crate::data::agent::local::NAME as LOCAL;
 use crate::data::agent::{Message, State as Went, Use};
 use crate::data::asks::{self, Ask, FILE_MAX, Line};
 use crate::data::assist::{
@@ -293,6 +294,9 @@ impl Talking {
 /// The one assistant of the app. It outlives the screen that shows it.
 pub struct Assistant {
     pub talk: Asking,
+    known: Entity<Assistants>,
+    /// Without the local model, as it was last looked for.
+    found: Option<Vec<Choice>>,
     /// `None` until it was looked for.
     choices: Option<Vec<Choice>>,
     looking: bool,
@@ -344,12 +348,15 @@ pub fn assistant(cx: &mut App) -> Entity<Assistant> {
         cx.subscribe(&known, |this: &mut Assistant, _, _: &Changed, cx| this.look(cx))
             .detach();
         cx.observe(&known, Assistant::prefer).detach();
+        let first = known.read(cx).first();
         Assistant {
             talk: Asking::default(),
+            known,
+            found: None,
             choices: None,
             looking: false,
             again: false,
-            first: known.read(cx).first(),
+            first,
             find: finder(),
             start: Box::new(if cfg!(test) {
                 |_, _, _, _| unreachable!("a test starts only its own")
@@ -421,9 +428,11 @@ impl Assistant {
     }
 
     pub fn usable(&self) -> Option<&Choice> {
-        let mut ready = self.choices()?.iter().filter(|c| c.problem().is_none());
-        let any = ready.clone().next();
-        ready.find(|c| Some(c.name) == self.first.as_deref()).or(any)
+        let mut all = self.choices()?.iter();
+        let first = all.clone().find(|c| Some(c.name) == self.first.as_deref());
+        // another one in its place would send elsewhere what was to stay on this computer
+        let stays = |c: &&Choice| c.problem().is_none() || c.name == LOCAL;
+        first.filter(stays).or_else(|| all.find(|c| c.problem().is_none()))
     }
 
     fn prefer(&mut self, known: Entity<Assistants>, cx: &mut Context<Self>) {
@@ -432,6 +441,44 @@ impl Assistant {
             self.first = first;
             cx.notify();
         }
+        self.gather(cx);
+    }
+
+    /// Nothing until both are known, so that nobody is told that there is none. An open offer keeps the others.
+    fn gather(&mut self, cx: &mut Context<Self>) {
+        let all = self.known.read(cx);
+        let Some(agent) = all.local().map(|local| &local.agent).filter(|_| !all.choosing()) else {
+            return;
+        };
+        let offered = self.offers_local().then(|| Choice::of(agent.clone()));
+        let local = all.local_choice().or(offered);
+        let others = match (&self.found, &self.choices) {
+            (Some(found), _) if self.offer.is_none() => found.clone(),
+            (_, Some(choices)) => choices.iter().filter(|c| c.name != LOCAL).cloned().collect(),
+            _ => return,
+        };
+        let now: Vec<_> = others.into_iter().chain(local.clone()).collect();
+        if self.choices.as_ref() == Some(&now) {
+            return;
+        }
+        // another model may not look at pictures
+        self.sees.remove(LOCAL);
+        if self.offers_local()
+            && let (Some(offer), Some(local)) = (&mut self.offer, local)
+        {
+            (offer.choice, offer.problem) = (local, None);
+        }
+        self.choices = Some(now);
+        cx.notify();
+    }
+
+    fn offers_local(&self) -> bool {
+        self.offer.as_ref().is_some_and(|offer| offer.choice.name == LOCAL)
+    }
+
+    /// The offer is still for the model that was chosen before.
+    pub fn waits_for_model(&self, cx: &App) -> bool {
+        self.offers_local() && self.known.read(cx).choosing()
     }
 
     /// Nobody here can look at a file. False while that is not known.
@@ -460,10 +507,8 @@ impl Assistant {
             let found = task.await;
             this.update(cx, |this, cx| {
                 this.looking = false;
-                if this.offer.is_none() && this.choices.as_ref() != Some(&found) {
-                    this.choices = Some(found);
-                    cx.notify();
-                }
+                this.found = Some(found);
+                this.gather(cx);
                 if std::mem::take(&mut this.again) {
                     this.look(cx);
                 }
@@ -513,9 +558,10 @@ impl Assistant {
 
     /// The only place where an assistant is started: the user read the offer and pressed “Send to …”.
     pub fn send(&mut self, cx: &mut Context<Self>) {
+        let changes = self.waits_for_model(cx);
         let Some(offer) = &mut self.offer else { return };
         let whole = offer.whole();
-        if whole.is_empty() || offer.choice.problem().is_some() {
+        if whole.is_empty() || offer.choice.problem().is_some() || changes {
             return;
         }
         let sees = self.sees.get(offer.choice.name).copied();
@@ -1033,8 +1079,13 @@ impl Assistant {
     #[cfg(any(test, debug_assertions))]
     pub fn made_up(&mut self, scene: &'static str, asked: &Asked, cx: &mut Context<Self>) {
         use crate::data::assist::made_up;
-        self.choices = Some(if scene == "none" { vec![] } else { made_up::choices() });
-        self.find = if scene == "none" { Vec::new } else { made_up::choices };
+        self.find = match scene {
+            _ if crate::ui::assistants::scene::scene().is_some() => crate::ui::assistants::scene::choices,
+            "none" => Vec::new,
+            _ => made_up::choices,
+        };
+        self.choices = Some((self.find)());
+        self.gather(cx);
         let of = if scene.contains("before") { "talk" } else { scene };
         self.start = Box::new(move |_, first, files, _| Ok(made_up::talk(of, first, &files)));
         self.portal = Arc::new(NoDesktop(true));

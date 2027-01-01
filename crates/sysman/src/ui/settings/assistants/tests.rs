@@ -2,7 +2,9 @@ use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
 use gpui_component::WindowExt;
 
 use super::*;
+use crate::data::agent::local::{Chosen, Kind};
 use crate::data::agent::need::{NEEDS_NODE, made_up};
+use crate::ui::assistants::scene::{three_models, with};
 use crate::ui::assistants::tests::Fake;
 use crate::ui::settings::{open_assistants, open_storage};
 use crate::ui::shell::{settle, test_window};
@@ -197,4 +199,119 @@ fn which_one_ask_uses_first_can_be_chosen_once_there_is_a_choice(cx: &mut TestAp
     all.update(cx, |all, cx| all.set_first("Codex", cx));
     settle(cx);
     assert_eq!(first(cx).as_deref(), Some("Use first: Codex"));
+}
+
+fn last_chosen(fake: &Fake) -> Option<String> {
+    let all = fake.chosen.lock().unwrap();
+    all.last().unwrap().as_ref().map(|chosen| chosen.model.clone())
+}
+
+#[gpui::test]
+fn the_model_that_is_chosen_is_the_one_looked_for_from_then_on(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|fake| fake.serves(three_models()), cx);
+    let now = said(cx);
+    assert!(
+        now.contains("Local model: Connected. Your questions stay on this computer."),
+        "{now}"
+    );
+    assert_eq!(
+        last_chosen(&fake),
+        None,
+        "what sysman proposes is no choice of the user"
+    );
+    click("Model: qwen3.5:9b", cx);
+    click("gemma4:12b · 7.5 GB", cx);
+    assert_eq!(last_chosen(&fake).as_deref(), Some("gemma4:12b"));
+    let now = said(cx);
+    assert!(
+        now.contains("Model: gemma4:12b") && now.contains("Give Ollama more context"),
+        "{now}"
+    );
+    assert!(fake.is_quiet(cx), "the servers are asked all the time");
+}
+
+#[gpui::test]
+fn one_that_can_not_be_used_says_why_and_can_not_be_chosen(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|fake| fake.serves(three_models()), cx);
+    click("Model: qwen3.5:9b", cx);
+    click("llama2:13b · 6.9 GB · can't look into the computer", cx);
+    let all = cx.update(|_, cx| assistants(cx));
+    all.update(cx, |all, cx| all.look(cx));
+    settle(cx);
+    assert_eq!(last_chosen(&fake), None);
+}
+
+#[gpui::test]
+fn a_chosen_model_that_is_gone_is_said_and_no_other_takes_its_place(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|fake| fake.serves(three_models()), cx);
+    let gone = Chosen {
+        server: three_models()[0].address.clone(),
+        model: "mistral-small4:24b".into(),
+    };
+    let all = cx.update(|_, cx| assistants(cx));
+    all.update(cx, |all, cx| all.choose_model(gone, cx));
+    settle(cx);
+    let now = said(cx);
+    assert!(now.contains("The model that you chose is not there"), "{now}");
+    assert!(now.contains("Model: mistral-small4:24b"), "{now}");
+
+    fake.serves(vec![]);
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    settle(cx);
+    let now = said(cx);
+    assert!(
+        now.contains("No model server is running"),
+        "coming back did not look again: {now}"
+    );
+}
+
+#[gpui::test]
+fn without_opencode_the_local_model_has_the_page_of_opencode(cx: &mut TestAppContext) {
+    let (_, cx) = shown(|_| {}, cx);
+    click("How to install OpenCode, in the browser", cx);
+    let page = made_up("OpenCode", State::Absent, true).step.unwrap().page;
+    assert_eq!(cx.opened_url().as_deref(), page);
+}
+
+#[gpui::test]
+fn two_servers_are_told_apart_and_one_alone_is_not_named(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|fake| fake.serves(three_models()), cx);
+    click("Model: qwen3.5:9b", cx);
+    assert!(!said(cx).contains("Ollama"));
+    press("escape", cx);
+    let [mut servers, other] = [three_models(), three_models()];
+    servers.extend(other);
+    (servers[1].kind, servers[1].address) = (Kind::LmStudio, "http://127.0.0.1:1234".into());
+    fake.serves(servers);
+    let all = cx.update(|_, cx| assistants(cx));
+    all.update(cx, |all, cx| all.look(cx));
+    settle(cx);
+    click("Model: qwen3.5:9b", cx);
+    let now = said(cx);
+    assert!(now.contains("Ollama") && now.contains("LM Studio"), "{now}");
+}
+
+// it takes up to two seconds, for which the window would stand still
+#[gpui::test]
+fn the_servers_are_never_asked_by_the_window_itself(cx: &mut TestAppContext) {
+    let (_, cx) = shown(|fake| fake.serves(three_models()), cx);
+    let asked_by = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let all = cx.update(|_, cx| assistants(cx));
+    let (count, servers) = (asked_by.clone(), three_models());
+    all.update(cx, |all, cx| {
+        all.ways.local = std::sync::Arc::new(move |chosen| {
+            *count.lock().unwrap() += 1;
+            with(servers.clone(), chosen)
+        });
+        let chosen = Chosen {
+            server: three_models()[0].address.clone(),
+            model: "gemma4:12b".into(),
+        };
+        all.choose_model(chosen, cx);
+        assert_eq!(*asked_by.lock().unwrap(), 0);
+        assert!(all.choosing());
+    });
+    settle(cx);
+    assert_eq!(*asked_by.lock().unwrap(), 1);
 }
