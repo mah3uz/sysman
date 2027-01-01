@@ -7,11 +7,13 @@ const ask = [
   { text: 'It says what to try. It restarts only your own services, and asks first.', dot: 'bg-ok' },
   { text: 'Keep an answer as a case. When the same trouble comes back, it shows what helped last time.', dot: 'bg-violet' },
   { text: 'If it finds nothing, it says what it looked at and what it could not read.', dot: 'bg-warn' },
+  { text: 'Earlier conversations are in a sidebar to search, rename or delete. You can turn keeping them off.', dot: 'bg-cool' },
 ]
 
 const assistant = [
   { text: 'Before anything is sent you see who gets it, all that is in it, and can change it.', dot: 'bg-accent' },
-  { text: 'Each command or change to a file waits for your yes.', dot: 'bg-ok' },
+  { text: 'It looks around by itself. Before it changes something or opens a file with keys or passwords, it asks you.', dot: 'bg-ok' },
+  { text: 'Settings, Assistants shows one command to copy. sysman installs nothing and holds no account.', dot: 'bg-cool' },
   { text: 'Passwords that sysman recognises are taken out of what it sends.', dot: 'bg-violet' },
 ]
 
@@ -137,7 +139,7 @@ const recorded = [
                 id="assistant"
                 sizes="(min-width: 1024px) 620px, 100vw"
                 loading="lazy"
-                alt="“What you share with Marlo”: who gets it, what is sent, what the assistant can read and change, and the first message in a field where it can be edited. Below: “Nothing has been sent yet.”"
+                alt="“What you share with Marlo”: who gets it, what is sent, and the first message in a field where it can be edited. Below: “Nothing has been sent yet.”"
                 class="shot h-auto w-full"
               />
               <figcaption class="mt-3 text-center text-xs text-subtle">Before the first message is sent. Marlo is made up for this picture.</figcaption>
@@ -146,16 +148,15 @@ const recorded = [
               <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-violet/12 text-violet"><Icon name="lock" /></div>
               <h3 class="mt-5 text-2xl font-semibold tracking-tight">Go on with your own assistant, if you like</h3>
               <p class="mt-2 leading-relaxed text-muted">
-                When sysman’s answer is not enough, continue with Claude, Codex, Gemini, OpenCode or goose, if one
-                is installed. It starts with what sysman found. Nothing starts and nothing is sent before you
-                press Send.
+                When sysman’s answer is not enough, continue with Claude, Codex, Gemini or Antigravity, OpenCode,
+                goose or a model on this computer. It starts with what sysman found. Nothing starts and nothing is sent
+                before you press Send.
               </p>
               <ul class="mt-6 space-y-2.5 text-sm text-muted">
                 <li v-for="a in assistant" :key="a.text" class="flex gap-2.5"><span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full" :class="a.dot" />{{ a.text }}</li>
               </ul>
               <p class="mt-6 text-sm leading-relaxed text-subtle">
-                The assistant itself can read the files you can read, and sends what it reads to its maker.
-                The page says so before you begin.
+                What the assistant itself reads can go to its maker, unless the model is on this computer.
               </p>
             </div>
           </div>

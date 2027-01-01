@@ -6,11 +6,12 @@ import Topic from '../Topic.vue'
 <template>
   <p>
     sysman works without an assistant. If its own answer is not enough, you can go on with one that is on your computer:
-    Claude, Codex, Gemini, OpenCode or goose. Some of them need an account with their maker.
+    Claude, Codex, Gemini or Antigravity, OpenCode, goose or a model on this computer. Some of them need an account
+    with their maker.
   </p>
 
   <Topic id="connect">
-    <p>sysman installs nothing. It shows you the one command that is needed, and you run it.</p>
+    <p>sysman installs nothing and holds no account. It shows you the one command that is needed, and you run it.</p>
     <ol class="do">
       <li>
         Open Settings with <kbd>Ctrl ,</kbd> and choose <b>Assistants</b>. Look under <b>On this computer</b>. If it says
@@ -41,24 +42,25 @@ import Topic from '../Topic.vue'
       <b>Try again</b>.
     </p>
     <p class="note">
-      From then on the assistant can read every file that you can read, also private ones, and it can use the internet. What it
-      reads can go to its maker. sysman takes passwords out of what it sends itself, but not out of what the assistant reads.
+      From then on the assistant works with your own settings, as in a terminal. What it reads can go to
+      its maker, unless the model is on this computer. sysman takes passwords out of what it sends itself, but not out of
+      what the assistant reads.
     </p>
     <Picture id="assistant">What is shared is shown before anything is sent. The assistant in this picture is made up.</Picture>
   </Topic>
 
   <Topic id="allow">
     <p>
-      When the assistant wants to run a command or change a file, a card shows it to you in full. <b>Allow once</b> lets it
-      happen this one time. <b>No</b> refuses. If the card is long, read it to its end first; the button works then.
+      The assistant can read logs, settings and the state of services without asking. Before it changes something, a card
+      shows you the command or the change. So it does before the assistant opens a file that can hold keys or passwords, such
+      as SSH keys or <code>.env</code>. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
+      allow</b> is there if the assistant offers it, but not for a step
+      that can’t be undone, such as deleting a folder, or that restarts the computer: that card is red and says so.
     </p>
     <p>
-      sysman never asks for your password. For a step that needs an administrator, the card has <b>Copy command</b>. Run it in
-      a terminal yourself, then choose <b>I did it</b>.
-    </p>
-    <p>
-      An older Linux may not be able to hold an assistant back in every way. <b>What it can do</b> says so before you send
-      the first message.
+      For a step that needs an administrator, the assistant uses <code>pkexec</code>, and your desktop’s own window asks for
+      the password. sysman never sees it. If your desktop has no such window, the assistant gives you the command to run in
+      a terminal.
     </p>
   </Topic>
 
@@ -70,13 +72,6 @@ import Topic from '../Topic.vue'
     <p>
       sysman takes the passwords it recognises out of text files. It can’t do that in a picture, so look at a screenshot
       before you send it.
-    </p>
-  </Topic>
-
-  <Topic id="take-back">
-    <p>
-      The card of a change to your files has <b>Take back</b>. It works while the talk is open, as long as nobody has changed
-      the file since. If a change can’t be taken back, the card says so before you agree. The old text is kept for 30 days.
     </p>
   </Topic>
 </template>

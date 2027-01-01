@@ -26,7 +26,6 @@ export const chapters = [
       send: 'Send it your question',
       allow: 'Allow or refuse what it wants',
       files: 'Add files and screenshots',
-      'take-back': 'Take a change back',
     },
   },
   { id: 'screens', title: 'The screens' },
