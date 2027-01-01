@@ -10,7 +10,7 @@ use gpui_kit_assets::IconName;
 use crate::ui::theme::sizes::{BODY, CAPTION, line as line_height};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::card_width;
-use crate::ui::widgets::chip::remove_button;
+use crate::ui::widgets::chip::button_on_hover;
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::text::said;
 
@@ -255,9 +255,7 @@ fn plain_line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful
 
 /// Takes an item out of the list; seen while the pointer is over `group`, which the item has to be.
 pub fn remove(id: impl Into<gpui::ElementId>, group: &'static str, tooltip: &'static str, cx: &App) -> Stateful<Div> {
-    remove_button(id, tooltip, cx)
-        .opacity(0.)
-        .group_hover(group, |d| d.opacity(1.))
+    button_on_hover(id, IconName::X, tooltip, group, cx)
 }
 
 pub fn item_count(n: impl Into<SharedString>, cx: &App) -> Div {

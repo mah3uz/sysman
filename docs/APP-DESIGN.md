@@ -257,6 +257,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer. `pane` is the ground where not all of it scrolls, `naming` the field in place of an item while its name is typed |
 | A long list in a left pane | `sidebar_list::listed` entries (a card, a title on up to two lines, a line below) as high as `listed_size` says, under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/ask/history.rs`) |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
+| What takes a card or an item out of its list, such as Dismiss | `chip::button_on_hover`: an icon button with a name and a tooltip, seen while the pointer is over the item and while it was reached by keyboard. It has a place of its own, so nothing moves when it shows |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. A head whose word alone does not tell says more when pointed at (`Col::meaning`). `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
 | Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
@@ -992,7 +993,13 @@ what sysman recorded at the same moment. Reading and the index live in
      severe first, at most two rows; each card is a title, one line of
      evidence and a count. Clicking one narrows the list to its entries,
      grouped under the finding, with "what sysman recorded" charts above the
-     group. Collapsible; remembered.
+     group. Collapsible; remembered. A card is dismissed with the button in its
+     corner until the same thing happens again, when a card holds only what is
+     new, or for good with "Never show this again" in its menu. That takes it
+     out of these cards and their count only: the lines, the timeline, the
+     lanes and the report still have it. "N dismissed" beside the title shows
+     the dismissed cards, in grey, each with "Show again"; with all of them
+     dismissed the title says so, and not that nothing was found.
   3. **Timeline strip**: entries per bucket stacked by priority, the same
      buckets as the list's scope; drag across it to narrow the range,
      double-click to clear. Its expand arrow opens the **lanes view** in

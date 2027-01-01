@@ -208,7 +208,8 @@ impl Logs {
             let same = |x: &journal::findings::Finding| x.kind == f.kind && x.first_us == f.first_us;
             index.findings().iter().position(same)?
         };
-        let card = self.view.cards.iter().find(|c| f.folded && c.members.contains(&at));
+        let mut cards = self.view.cards.iter().chain(&self.view.dismissed);
+        let card = cards.find(|c| f.folded && c.members.contains(&at));
         Some(card.map_or_else(|| vec![at], |c| c.members.clone()))
     }
 }
