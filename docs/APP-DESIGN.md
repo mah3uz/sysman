@@ -269,6 +269,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
 | Files a program has open, and the programs that have one open | `open_files`: `program` is a program with what it does there, `files` the lines under it, `limits` what could not be read or checked with the way to the helper, `look_again` the time of the answer and the button that repeats it. `ui::lookup::Lookup` runs the search and stops it when dropped |
 | What a field offers while typing | `popover::dropdown` of `option`s under the field, which keeps the focus |
+| One thing that is missing, in a panel that works without it | `hint::hint`: a line with an icon and a button that leads to where it can be had; `helper_hint` for the helper |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
 | Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
@@ -600,8 +601,8 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 ### 6.5 Network
 Header with the Network · Connections switch over "Primary: <iface> · Router
 <gateway>"; big DOWNLOAD/UPLOAD; range picker, on a second line in a narrow
-window; throughput chart; session totals; "Is it slow, and where?" (below); Per-app traffic (needs the helper's
-eBPF counters, else a helper hint); Adapters (glyph, name, Primary/Connected/No
+window; throughput chart; session totals; "Is it slow, and where?" and "What used the
+network" beside "Who it talked to" (both below); Adapters (glyph, name, Primary/Connected/No
 address capsules, IPv4/IPv6, MAC, rates, Wi-Fi signal; the chevron expands MTU,
 link speed, packets, errors, drops, state and the adapter's own chart, whose
 arrow opens its detail sheet); rail (below).
@@ -665,6 +666,32 @@ data supports one.
   `link_drops` where the journal says nothing. Drops around a sleep are left out.
   The journal is read newest first, at most 20,000 lines or 3 s, and the line under
   the charts says when that was not all or not permitted.
+
+**What used the network** and **Who it talked to** (`screens/network/usage.rs`) sum
+what sysmand recorded of the connections over the page's range. They stand side by
+side, or one under the other where the column is narrow.
+
+- Programs: card, name, a bar for its share of all traffic in the colours of
+  download and upload, received, sent, and the rate now. The order is by bytes over
+  the range, never by the rate. The rate needs the helper; without it a small hint
+  takes its place and the rest stays. A past range has no rate.
+- A program that moves something and is not on record yet takes one of the last
+  places, three at most, as the collector writes only every minute or two.
+- The other side: the network's owner where a table of owners is there, all its
+  addresses together, else the address. One that is not on the internet says
+  "Local network" or "VPN or provider's network". "Mostly by" is the program that
+  moved most with it. Nothing asks DNS.
+- Eight rows each, then "N more in Connections". A row opens Connections with that
+  program, owner or address searched for, over the same time; less than an hour is
+  marked in the hour around it (`context::talked`).
+- Bytes of UDP are not counted by the kernel: a dash, never a zero, and one line
+  says so. Records that begin within the range say since when.
+- Without records (off, none yet, none in the range, an older collector, not
+  readable) the state is the one Connections shows (`connections/records.rs`). With
+  the helper the programs that move something now are still listed beside it.
+- Read off the UI thread when the range changes, then once a minute, and for longer
+  ranges less often: every 5 minutes for a day, half an hour for a week. Another
+  range stops a reading that still runs.
 
 **Connections** (`screens/connections/`) answers which program talks to whom.
 The daemon is asked only while the view shows, at the user's refresh interval

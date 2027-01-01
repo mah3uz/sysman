@@ -1,5 +1,6 @@
 mod health;
 mod rail;
+mod usage;
 
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring::stop;
@@ -7,7 +8,6 @@ use crate::ui::widgets::rows::menu_by_key;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -26,9 +26,7 @@ use schema::series::escape;
 
 use crate::charts::format::{Unit, bytes};
 use crate::charts::trend::{ChartState, TrendChart, YScale};
-use crate::data::desktop::IconIndex;
 use crate::data::events::{self, Event};
-use crate::data::helper;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::link_drops::LinkDrop;
 use crate::data::live::Live;
@@ -37,18 +35,18 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
 use crate::screens::network::health::Health;
 use crate::screens::network::rail::Rail;
+use crate::screens::network::usage::Usage;
 use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::Link;
-use crate::ui::context::{self, Subject};
-use crate::ui::shell::{Paused, Tab, navigate, paused};
-use crate::ui::theme::sizes::{BODY, line};
+use crate::ui::context::Subject;
+use crate::ui::settings::NetworkOwners;
+use crate::ui::shell::{Paused, Tab, paused};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::views::{self, View};
-use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::views;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
-use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend_of;
 use crate::ui::widgets::mark::{Tone, badge};
@@ -63,9 +61,6 @@ const CHART_HEIGHT: f32 = 170.;
 const ADAPTER_CHART_HEIGHT: f32 = 120.;
 
 const PREFIX: &str = "/net/interfaces/";
-const TOP_APPS: usize = 8;
-const PER_APP_HINT: &str = "The kernel counts traffic per process only for an eBPF program, which needs the \
-                            privileged helper.";
 
 /// A plotted series. Interface keys hold the escaped path segment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -178,7 +173,7 @@ pub struct Network {
     me: WeakEntity<Self>,
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
-    icons_requested: bool,
+    usage: Usage,
     period: Period,
     stored: Option<Stored>,
     loading: bool,
@@ -226,7 +221,7 @@ impl Network {
             me: cx.weak_entity(),
             live,
             feed,
-            icons_requested: false,
+            usage: Usage::default(),
             period: period(Scope::Network, cx),
             stored: None,
             loading: false,
@@ -258,6 +253,9 @@ impl Network {
         {
             this.scroll.set_offset(gpui::point(px(0.), px(-y)));
         }
+        Icons::want(cx);
+        cx.observe_global::<NetworkOwners>(Self::load_network_owners).detach();
+        this.load_network_owners(cx);
         this.refresh(cx);
         this
     }
@@ -305,6 +303,7 @@ impl Network {
             self.load(now, cx);
         }
         self.scan_journal(now, cx);
+        self.refresh_usage(cx);
         self.merge(now, cx);
         cx.notify();
     }
@@ -575,111 +574,6 @@ impl Network {
                     .font_features(t.numbers.clone())
                     .child(footer),
             )
-    }
-
-    /// App icons are indexed only once per-app rows can show.
-    fn ensure_icons(&mut self, cx: &mut Context<Self>) {
-        if self.icons_requested || cx.try_global::<Icons>().is_some() {
-            return;
-        }
-        self.icons_requested = true;
-        let task = cx.background_executor().spawn(async { IconIndex::load() });
-        cx.spawn(async move |this, cx| {
-            let icons = Arc::new(task.await);
-            cx.update(|cx| cx.set_global(Icons(icons)));
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
-    fn per_app_panel(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
-        let t = theme(cx);
-        let body: Vec<AnyElement> = if helper::missing(self.live.read(cx)) {
-            vec![helper_hint("per-app-enable", PER_APP_HINT, cx).into_any_element()]
-        } else if !helper::running(sample) {
-            vec![caption("Reading…", cx).into_any_element()]
-        } else {
-            let rows = self.feed.read(cx).table().map_or(&[][..], |t| t.rows.as_slice());
-            let top = helper::top_traffic(rows, TOP_APPS);
-            let icons = Icons::index(cx);
-            let rate_cell = |arrow: IconName, color: Hsla, bps: Option<u64>| {
-                div()
-                    .w(rem_px(8. * BODY))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.))
-                    .child(Icon::new(arrow).xsmall().text_color(t.ink(color)))
-                    .child(
-                        div()
-                            .font_features(t.numbers.clone())
-                            .text_color(t.text_secondary)
-                            .child(rate(bps)),
-                    )
-            };
-            let row = || div().h(rem_px(line(BODY) + 3.)).flex_shrink_0();
-            // Every slot is drawn even when empty, so the panels below stay put as apps come and go.
-            let empty = TOP_APPS.saturating_sub(top.len().max(1));
-            let first = top.is_empty().then(|| {
-                row()
-                    .child(caption("No process is sending or receiving", cx))
-                    .into_any_element()
-            });
-            let list = div()
-                .flex()
-                .flex_col()
-                .gap(rem_px(6.))
-                .text_size(t.body)
-                .children(first)
-                .children(top.into_iter().enumerate().map(|(i, p)| {
-                    let (tab, link) = context::app_connections(&p.comm, (p.pid, p.start_time));
-                    row()
-                        .id(("app-traffic", i))
-                        .map(|d| {
-                            crate::ui::widgets::ring::stop(
-                                d,
-                                format!(
-                                    "{}, {} down, {} up",
-                                    p.comm,
-                                    Unit::BytesPerSec.format(p.net_rx_bps.unwrap_or(0) as f64),
-                                    Unit::BytesPerSec.format(p.net_tx_bps.unwrap_or(0) as f64)
-                                ),
-                                t.blue,
-                            )
-                        })
-                        .rounded(rem_px(4.))
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .hover(|d| d.bg(t.card_hover))
-                        .focus_visible(|d| d.bg(t.card_hover))
-                        .on_click(move |_, _, cx| navigate(tab, View::Connections, link.clone(), cx))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(rem_px(8.))
-                        .child(app_icon(p.into(), &icons, 16.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(p.comm.clone()),
-                        )
-                        .child(rate_cell(IconName::ArrowDown, t.green, p.net_rx_bps))
-                        .child(rate_cell(IconName::ArrowUp, t.red, p.net_tx_bps))
-                        .test_support()
-                }))
-                .children((0..empty).map(|_| row()))
-                .into_any_element();
-            vec![
-                list,
-                caption("TCP and UDP bytes per process, loopback excluded.", cx).into_any_element(),
-            ]
-        };
-        section(IconName::AppWindow, "Per-app traffic", cx).children(body)
     }
 
     fn adapters_panel(&self, sample: Option<&Sample>, this: &WeakEntity<Self>, cx: &App) -> impl IntoElement {
@@ -1072,9 +966,6 @@ impl Render for Network {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
         let sample = sample.as_deref();
-        if helper::running(sample) {
-            self.ensure_icons(cx);
-        }
         let this = cx.entity().downgrade();
         let there = self
             .expanded
@@ -1097,7 +988,7 @@ impl Render for Network {
                     .child(self.header(sample, cx))
                     .child(self.throughput(cx))
                     .child(self.health_panel(sample, cx))
-                    .child(self.per_app_panel(sample, cx))
+                    .child(self.usage_panels(sample, window, cx))
                     .child(self.adapters_panel(sample, &this, cx)),
             ),
             div().id("network-rail").child(
