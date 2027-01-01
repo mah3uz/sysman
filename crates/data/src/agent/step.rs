@@ -36,17 +36,23 @@ pub struct Change {
     pub after: String,
 }
 
-/// What a step was given, as it came. This is what may be carried out; a [`Step`] is what may be read.
+/// What a step was given, as it came. This is what is judged; a [`Step`] is what may be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Given {
     /// As JSON.
     pub input: Option<String>,
     pub changes: Vec<Change>,
+    pub files: Vec<String>,
+    /// The name that the agent's program has for the tool.
+    pub tool: Option<String>,
 }
 
 impl Given {
     fn bytes(&self) -> usize {
-        self.input.as_ref().map_or(0, String::len) + self.changes.iter().map(Change::bytes).sum::<usize>()
+        let files = self.files.iter().map(|file| size_of::<String>() + file.len());
+        let maybe = [&self.input, &self.tool].map(|text| text.as_ref().map_or(0, String::len));
+        let changes = self.changes.iter().map(Change::bytes);
+        maybe.into_iter().chain(changes).chain(files).sum()
     }
 }
 
@@ -65,8 +71,6 @@ pub struct Step {
     pub files: Vec<String>,
     /// All that the tool was given, unless every part of it is in the fields above.
     pub input: Option<String>,
-    /// It holds something that none of these fields can show.
-    pub unshown: bool,
     /// Cut at the front when it is long.
     pub output: String,
 }
@@ -130,6 +134,11 @@ fn part(name: &str) -> Option<Part> {
     })
 }
 
+/// How long it may take, and what is off: no reason to show all that it was given.
+fn is_usual(name: &str, value: &Value) -> bool {
+    value.is_null() || *value == false || name.starts_with("timeout") && value.is_number()
+}
+
 /// What a step was told to be so far. Only text that is shown is kept, never the whole message.
 #[derive(Default)]
 pub(crate) struct Fields {
@@ -139,8 +148,6 @@ pub(crate) struct Fields {
     input: Option<String>,
     /// The input part by part, if all of it is of a known kind.
     parts: Option<Vec<(Part, String)>>,
-    unshown_files: bool,
-    unshown_content: bool,
     printed: String,
 }
 
@@ -150,6 +157,10 @@ impl Fields {
         let list = |name: &str| update.get(name).and_then(Value::as_array);
         if let Some(title) = text("title") {
             self.step.title = revealed(title);
+        }
+        let tool = text("name").or_else(|| update.pointer("/_meta/claudeCode/toolName")?.as_str());
+        if let Some(tool) = tool {
+            self.given.tool = Some(tool.to_owned());
         }
         if let Some(kind) = text("kind") {
             self.changes_mode = kind == "switch_mode";
@@ -170,14 +181,13 @@ impl Fields {
         }
         if let Some(places) = list("locations") {
             let paths = places.iter().filter_map(|l| l.get("path")?.as_str());
-            self.step.files = paths.map(revealed).collect();
-            self.unshown_files = self.step.files.len() < places.len();
+            self.given.files = paths.map(str::to_owned).collect();
+            self.step.files = self.given.files.iter().map(|file| revealed(file)).collect();
         }
         if let Some(content) = list("content") {
             self.given.changes = content.iter().filter_map(change).collect();
             self.step.changes = self.given.changes.iter().map(Change::revealed).collect();
             let said: Vec<_> = content.iter().filter_map(said).collect();
-            self.unshown_content = self.step.changes.len() + said.len() < content.len();
             self.step.output = plain(tail(&said.join("\n")));
         }
         if let Some(input) = update.get("rawInput").filter(|v| !v.is_null()) {
@@ -192,6 +202,7 @@ impl Fields {
         let parts: Option<Vec<_>> = input.as_object().and_then(|given| {
             given
                 .iter()
+                .filter(|(name, value)| !is_usual(name, value))
                 .map(|(name, value)| {
                     let part = part(name)?;
                     let text = if part == Part::Command {
@@ -272,7 +283,6 @@ impl Fields {
         let mut step = Step {
             id: id.to_owned(),
             input: self.input.clone().filter(|_| !self.told()),
-            unshown: self.unshown_files || self.unshown_content,
             ..self.step.clone()
         };
         if step.output.is_empty() {
@@ -310,16 +320,19 @@ fn tail(text: &str) -> &str {
 }
 
 fn command(given: &Value) -> Option<String> {
-    let text = match given {
-        Value::String(text) => text.clone(),
-        Value::Array(words) => words
-            .iter()
-            .map(|w| w.as_str().map(quoted))
-            .collect::<Option<Vec<_>>>()?
-            .join(" "),
-        _ => return None,
-    };
-    Some(revealed(&text))
+    raw_command(given).map(|text| revealed(&text))
+}
+
+/// As it came, with what can't be seen in it.
+pub(crate) fn raw_command(given: &Value) -> Option<String> {
+    match given {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(words) => {
+            let words: Option<Vec<_>> = words.iter().map(|w| w.as_str().map(quoted)).collect();
+            Some(words?.join(" "))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn quoted(word: &str) -> String {
@@ -402,12 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn what_cannot_be_shown_is_said() {
-        let content = json!([{ "type": "diff", "path": "/a" }]);
-        assert!(step(&json!({ "content": content })).unshown);
-        assert!(step(&json!({ "locations": [{ "line": 1 }] })).unshown);
-        let text = json!([{ "type": "content", "content": { "type": "text", "text": "x" } }]);
-        assert!(!step(&json!({ "content": text, "locations": [{ "path": "/a" }] })).unshown);
+    fn what_says_nothing_does_not_bring_up_all_that_was_given() {
+        let input = |more: Value| step(&json!({ "rawInput": more })).input;
+        let usual = json!({ "command": "ls", "timeout": 5000, "run_in_background": false, "x": null });
+        assert_eq!(input(usual), None);
+        for more in [json!({ "command": "ls", "detached": true }), json!({ "command": "ls", "timeout": "x" })] {
+            assert!(input(more).is_some());
+        }
     }
 
     #[test]

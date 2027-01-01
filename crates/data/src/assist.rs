@@ -1,53 +1,37 @@
-mod act;
-mod address;
 mod attach;
-mod back;
 mod card;
+mod critical;
 mod desk;
-mod edit;
 mod first;
-mod later;
 #[cfg(any(test, debug_assertions, feature = "test-support"))]
 pub mod made_up;
-mod own;
 mod portal;
-mod programs;
-mod rights;
-mod run;
+mod reads;
+pub(crate) mod secret;
 mod shell;
-mod sight;
-mod source;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 mod text;
 mod words;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
-use std::time::Instant;
+use std::sync::Arc;
+use std::{env, thread};
 
 use super::agent::message::masked;
-use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, need, tree};
+use super::agent::{self, Answer as Reply, Launch, Message, Missing, Quote, Talk, Use, need, tree};
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
 pub use attach::{Attachment, Attachments, MOST_FILES};
-#[cfg(any(test, feature = "test-support"))]
-pub use back::KEPT_INSTEAD;
-use back::Kept;
-pub use back::{forget_texts, kept_texts};
 use card::Mask;
-pub use card::{About, Card, CardState, Fact, FileChange, Way, What};
+pub use card::{Card, CardState, FileChange, What};
 pub use desk::StepItem;
-use desk::{Begin, News, Stops, Unasked};
+use desk::{Begin, News};
 pub use first::{Shared, also_sent, first_message, report};
-pub use own::{How, OwnFiles, Written};
 pub use portal::{DesktopPortal, Portal, local, take_screenshot};
-use run::Running;
-pub use run::{End, Outcome};
-pub use words::{Limit, Matter, Notice, answered, limits, outcome};
+pub use words::{Matter, Notice, answered};
 
 const NEWS_AHEAD: usize = 256;
 const NEWS_AT_ONCE: usize = 512;
@@ -82,10 +66,6 @@ impl Choice {
             ),
             Missing::Node => Notice::new(format!("{name} is not connected"), need::NEEDS_NODE),
             Missing::Newer(version) => Notice::new(format!("This {name} is too old"), need::too_old(name, version)),
-            Missing::Hold => Notice::new(
-                format!("{name} can't be used on this version of Linux"),
-                need::cannot_be_held(name),
-            ),
             Missing::Unasked => Notice::new(
                 format!("{name} was not asked for its version yet"),
                 format!("Only some versions of {name} work with sysman. Ask finds out once you use it."),
@@ -106,7 +86,7 @@ impl Choice {
 
     /// What leaves this computer and who gets it. To be shown before the first message is sent.
     pub fn shared(&self) -> Vec<Shared> {
-        first::shared(self.name, self.maker, &agent::held())
+        first::shared(self.name, self.maker)
     }
 }
 
@@ -191,16 +171,8 @@ impl Item {
     }
 
     fn may_go(&self) -> bool {
-        !matches!(&self.body, Body::Card(card) if is_active(&card.state) || card.mask != Mask::Done)
+        !matches!(&self.body, Body::Card(card) if card.state == CardState::Open || card.mask != Mask::Done)
     }
-}
-
-fn is_active(state: &CardState) -> bool {
-    matches!(state, CardState::Open) || is_under_way(state)
-}
-
-fn is_under_way(state: &CardState) -> bool {
-    matches!(state, CardState::Taking | CardState::Running(_) | CardState::TakingBack)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,23 +190,15 @@ pub struct Ending {
     pub notice: Option<Notice>,
     /// When false, something that it started may still be running.
     pub gone: bool,
-    pub own: OwnFiles,
 }
 
 /// To be read off the screen's thread. Two readings give the share of a processor.
 #[derive(Debug, Clone)]
-pub struct Meter(Vec<i32>);
+pub struct Meter(Option<i32>);
 
 impl Meter {
     pub fn read(&self) -> Option<Use> {
-        self.0
-            .iter()
-            .filter_map(|&keeper| tree::usage(keeper))
-            .reduce(|a, b| Use {
-                programs: a.programs + b.programs,
-                memory_bytes: a.memory_bytes + b.memory_bytes,
-                processor: a.processor + b.processor,
-            })
+        self.0.and_then(tree::usage)
     }
 }
 
@@ -244,12 +208,11 @@ type Look = fn(&Start, &AtomicBool) -> Answer;
 pub struct Assist {
     pub name: String,
     state: State,
-    held: Option<Held>,
     items: VecDeque<Item>,
     left_out: bool,
     next_key: u64,
     talk: Option<Talk>,
-    closed: bool,
+    closed: Arc<AtomicBool>,
     news: Receiver<News>,
     teller: SyncSender<News>,
     /// To be sent as soon as the assistant runs.
@@ -261,14 +224,6 @@ pub struct Assist {
     stopped: bool,
     /// For its next message.
     untold: Vec<(String, Vec<Quote>)>,
-    runs: HashMap<u64, Running>,
-    /// The way back from changes to files, by the number of the card.
-    kept: HashMap<u64, Kept>,
-    /// Two changes at once could meet at one file.
-    one: Arc<Mutex<()>>,
-    stops: Stops,
-    /// Steps that were asked about in a card.
-    carded: HashSet<String>,
     about: Start,
     look: Look,
     looking: Option<Arc<AtomicBool>>,
@@ -280,14 +235,11 @@ impl Assist {
         let launch = choice.launch.clone()?;
         let begin = Begin {
             name: choice.name.to_owned(),
-            reader: first::reader(choice.name, choice.maker),
             // The others may use a model on this computer.
             needs_network: choice.maker.is_some(),
             online: || router::route().way != NetworkWay::Nowhere,
-            own: launch.own.clone(),
+            home: env::home_dir().unwrap_or_default(),
             open: Box::new(move || Talk::start(&launch)),
-            longest: run::LONGEST,
-            kept: back::folder(),
         };
         let look: Look = |about, cancel| cause::find(about, cancel, &mut |_| {});
         Ok(Self::begin(begin, first, about, look))
@@ -326,12 +278,11 @@ impl Assist {
         let mut assist = Self {
             name: begin.name.clone(),
             state: State::Starting,
-            held: None,
             items: VecDeque::new(),
             left_out: false,
             next_key: 0,
             talk: None,
-            closed: false,
+            closed: Arc::default(),
             news,
             teller: teller.clone(),
             first: None,
@@ -339,18 +290,13 @@ impl Assist {
             returned: vec![],
             stopped: false,
             untold: vec![],
-            runs: HashMap::new(),
-            kept: HashMap::new(),
-            one: Arc::default(),
-            stops: Stops::default(),
-            carded: HashSet::new(),
             about,
             look,
             looking: None,
         };
         assist.hand_over(first, true, draft);
-        let (stops, one) = (assist.stops.clone(), assist.one.clone());
-        thread::spawn(move || desk::serve(begin, stops, one, &teller));
+        let closed = assist.closed.clone();
+        thread::spawn(move || desk::serve(begin, closed, &teller));
         assist
     }
 
@@ -389,14 +335,12 @@ impl Assist {
         matches!(self.state, State::Ended(_)) && self.looking.is_none() && !self.items.iter().any(|item| !item.may_go())
     }
 
-    /// Known once it runs; before that see [`agent::held`].
-    pub fn held(&self) -> Option<&Held> {
-        self.held.as_ref()
+    pub fn meter(&self) -> Meter {
+        Meter(self.talk.as_ref().map(Talk::keeper))
     }
 
-    pub fn meter(&self) -> Meter {
-        let talk = self.talk.iter().map(Talk::keeper);
-        Meter(talk.chain(self.runs.values().map(|run| run.keeper)).collect())
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     pub fn say(&mut self, text: &str) {
@@ -409,7 +353,7 @@ impl Assist {
 
     /// Not while the first one waits for the assistant to start. After a stop, another can take its place.
     fn takes_messages(&self) -> bool {
-        self.talk.is_some() || self.state == State::Starting && self.first.is_none() && !self.closed
+        self.talk.is_some() || self.state == State::Starting && self.first.is_none() && !self.is_closed()
     }
 
     /// `None` until the assistant has said it.
@@ -457,79 +401,32 @@ impl Assist {
 
     /// Only for a card that is open. A second yes to it does nothing.
     pub fn allow(&mut self, id: u64) {
-        let Some(talk) = &self.talk else {
-            return;
-        };
-        let Some(card) = open_card(&mut self.items, id) else {
-            return;
-        };
-        match card.way {
-            Way::Sysman => {
-                talk.take(id);
-                card.state = CardState::Taking;
-            }
-            Way::Agent => {
-                talk.answer(id, Reply::AllowOnce);
-                card.state = CardState::Allowed;
-            }
-            Way::You { .. } | Way::Nobody(_) => return,
-        }
-        mask(card, &self.teller);
+        self.answer(id, CardState::Allowed, |card| card.once.then_some(Reply::AllowOnce));
     }
 
-    /// The user did it in a terminal. sysman then looks again and tells the assistant what it found.
-    pub fn did(&mut self, id: u64) {
+    /// In the way at this place in [`Card::always`].
+    pub fn allow_always(&mut self, id: u64, way: usize) {
+        self.answer(id, CardState::AllowedAlways, |card| {
+            (card.critical.is_none() && way < card.always.len()).then_some(Reply::AllowAlways(way))
+        });
+    }
+
+    pub fn refuse(&mut self, id: u64) {
+        self.answer(id, CardState::Refused, |_| Some(Reply::No));
+    }
+
+    fn answer(&mut self, id: u64, state: CardState, reply: impl Fn(&Card) -> Option<Reply>) {
         let (Some(talk), Some(card)) = (&self.talk, open_card(&mut self.items, id)) else {
             return;
         };
-        if matches!(card.way, Way::You { .. }) {
-            talk.take(id);
-            card.state = CardState::Taking;
+        if let Some(reply) = reply(card) {
+            talk.answer(id, reply);
+            card.state = state;
             mask(card, &self.teller);
         }
     }
 
-    pub fn refuse(&mut self, id: u64) {
-        let (Some(talk), Some(card)) = (&self.talk, open_card(&mut self.items, id)) else {
-            return;
-        };
-        talk.answer(id, Reply::No);
-        card.state = CardState::Refused;
-        card.can_take_back = false;
-        mask(card, &self.teller);
-        if let Way::Nobody(why) = card.way {
-            let text = format!("sysman can't do what you asked for: {why} Ask for it in another way, or explain it.");
-            let quotes = vec![asked_for(card)];
-            self.untold.push((text, quotes));
-        }
-    }
-
-    /// Ends the command of this card. Right after the yes too, when it may not have started yet.
-    pub fn stop_command(&mut self, id: u64) {
-        let state = card_of(&mut self.items, id).map(|card| &card.state);
-        if matches!(state, Some(CardState::Taking | CardState::Running(_))) {
-            self.stops.add(id);
-        }
-        if let Some(run) = self.runs.get(&id) {
-            run.stop();
-        }
-    }
-
-    /// Puts the files of this card back as they were before. Also after the end: then poll again until [`Assist::over`].
-    pub fn put_back(&mut self, id: u64) {
-        let (Some(card), Some(kept)) = (card_of(&mut self.items, id), self.kept.remove(&id)) else {
-            return;
-        };
-        card.can_take_back = false;
-        card.state = CardState::TakingBack;
-        let (one, teller) = (self.one.clone(), self.teller.clone());
-        thread::spawn(move || {
-            let _one = one.lock().unwrap_or_else(PoisonError::into_inner);
-            teller.send(News::TakenBack(id, kept.take_back())).ok();
-        });
-    }
-
-    /// Also before it runs. What waits comes back; a command that was allowed goes on, see [`Assist::stop_command`].
+    /// Also before it runs. What waits comes back.
     pub fn stop(&mut self) {
         self.stopped = true;
         if let Some(talk) = &self.talk {
@@ -549,7 +446,7 @@ impl Assist {
 
     /// sysman answers the question once more, as things are now.
     pub fn look_again(&mut self) {
-        if self.looking.is_some() || self.closed {
+        if self.looking.is_some() || self.is_closed() {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -560,11 +457,9 @@ impl Assist {
 
     /// Ends the assistant and all that runs for it, and starts nothing more. How that went comes with [`State::Ended`].
     pub fn close(&mut self) {
-        self.closed = true;
-        self.stops.all();
+        self.closed.store(true, Ordering::Relaxed);
         self.talk = None;
         self.first = None;
-        self.runs.clear();
         self.untold.clear();
         self.ahead.clear();
         self.returned.clear();
@@ -623,14 +518,10 @@ impl Assist {
         }
     }
 
-    /// Tells the assistant how it went, once nothing is on its way any more.
+    /// Tells the assistant what sysman found, once it has finished.
     fn go_on(&mut self) {
-        let waits = self.looking.is_some()
-            || self
-                .items
-                .iter()
-                .any(|item| matches!(&item.body, Body::Card(card) if is_under_way(&card.state)));
-        if self.state == State::Idle && !self.stopped && !waits && !self.untold.is_empty() {
+        let waits = self.looking.is_some() || self.stopped || self.untold.is_empty();
+        if self.state == State::Idle && !waits {
             self.send(None, Attachments::default());
         }
     }
@@ -652,116 +543,21 @@ impl Assist {
     fn hear(&mut self, news: News) {
         match news {
             News::Started(talk) => {
-                if !self.closed {
+                if !self.is_closed() {
                     self.talk = Some(talk);
                     self.pass_on();
                 }
             }
-            News::Ready(held) => {
-                self.held = Some(held);
-                self.state = self.awake();
-            }
+            News::Ready => self.state = self.awake(),
             News::Text { paragraph, sure, rest } => self.words(paragraph, &sure, &rest),
             News::Step(step) => self.step(step),
-            News::Card(card, step) => {
-                self.carded.insert(step);
-                self.push(Body::Card(*card));
-            }
-            News::Unasked(id, why) => {
-                if let Some(talk) = &self.talk {
-                    talk.answer(id, Reply::No);
-                }
-                let text = match why {
-                    Unasked::Twice => {
-                        "You asked for the same thing twice. The second question was refused without being shown, and the \
-                         answer to the first counts for both."
-                    }
-                    Unasked::TooMany => {
-                        "You asked too much at once: only five questions can be open. The others were refused without being \
-                         shown. Ask again for what is still needed, one after the other."
-                    }
-                    Unasked::TooLarge => {
-                        "One of your questions was too large to be shown and was refused. Ask for less at once."
-                    }
-                };
-                if !self.untold.iter().any(|(told, _)| told == text) {
-                    self.untold.push((text.to_owned(), vec![]));
-                }
-            }
-            News::Repeats(id, yes) => {
-                if let Some(card) = open_card(&mut self.items, id) {
-                    card.repeats(yes);
-                }
-            }
+            News::Card(card) => self.push(Body::Card(*card)),
             News::Masked(id, note, what) => {
                 if let Some(card) = card_of(&mut self.items, id) {
                     (card.note, card.what, card.mask) = (note, Arc::new(*what), Mask::Done);
                 }
             }
             News::Closed(id) => self.close_card(id),
-            News::Taken(id) => {
-                let Some(card) = card_of(&mut self.items, id) else {
-                    return;
-                };
-                if card.way == Way::Sysman {
-                    card.state = CardState::Running(Instant::now());
-                } else {
-                    self.user_did(id);
-                }
-            }
-            News::Running(id, running) => {
-                let runs = card_of(&mut self.items, id).is_some_and(|card| matches!(card.state, CardState::Running(_)));
-                if runs && !self.closed {
-                    if self.stops.has(id) {
-                        running.stop();
-                    }
-                    self.runs.insert(id, running);
-                }
-            }
-            News::Done(id, outcome) => {
-                self.runs.remove(&id);
-                let text = words::told_outcome(&outcome);
-                let output = Quote {
-                    from: "what the command printed".to_owned(),
-                    text: outcome.output.clone(),
-                };
-                self.finish(id, CardState::Done(outcome), text, Some(output));
-            }
-            News::Changed(id, files, why, kept) => {
-                let text = match why {
-                    None => {
-                        "The user allowed it, and sysman did it once: what you asked for is in the file now. You were \
-                             told no only so that it is not done twice: do not do it again."
-                            .to_owned()
-                    }
-                    Some(why) if files.is_empty() => {
-                        format!("The user allowed it, but sysman could not do it: {why} Read it again.")
-                    }
-                    Some(why) => format!("The user allowed it, but sysman did only a part of it: {why}"),
-                };
-                let changed = Quote {
-                    from: "the list of files that were changed".to_owned(),
-                    text: files.join("\n"),
-                };
-                self.finish(id, CardState::Changed(files, why), text, Some(changed));
-                self.keep(id, kept);
-            }
-            News::TakenBack(id, back) => {
-                if self.talk.is_some() && !back.files.is_empty() {
-                    let text = "The user took back a change that sysman had made for you. These files are as they were \
-                                before it. Do not make the change again unless the user asks for it.";
-                    let files = Quote {
-                        from: "the list of files that were put back".to_owned(),
-                        text: back.files.join("\n"),
-                    };
-                    self.untold.push((text.to_owned(), vec![files]));
-                }
-                if let Some(card) = card_of(&mut self.items, id) {
-                    card.state = CardState::TakenBack(back.files, back.why);
-                }
-                self.keep(id, back.rest);
-            }
-            News::Refused(notice) => self.push(Body::Notice(notice)),
             News::TurnOver(stop) => {
                 self.turn_over();
                 let notice = match stop {
@@ -812,7 +608,7 @@ impl Assist {
                 self.untold.push(first::found(&answer, "again just now"));
                 self.push(Body::Found(answer));
             }
-            News::Ended(notice, gone, own) => {
+            News::Ended(notice, gone) => {
                 self.talk = None;
                 let ids = self.items.iter().filter_map(|item| match &item.body {
                     Body::Card(card) => Some(card.id),
@@ -826,56 +622,15 @@ impl Assist {
                 if notice.is_some() {
                     self.returned.extend(waiting.filter(|draft| !draft.attached.is_empty()));
                 }
-                self.state = State::Ended(Ending { notice, gone, own });
+                self.state = State::Ended(Ending { notice, gone });
             }
         }
     }
 
-    fn keep(&mut self, id: u64, kept: Option<Kept>) {
-        if let Some(card) = card_of(&mut self.items, id) {
-            card.can_take_back = kept.is_some();
-            self.kept.extend(kept.map(|kept| (id, kept)));
-        }
-    }
-
-    /// The question is gone. What was not begun by now is not done any more.
     fn close_card(&mut self, id: u64) {
-        let Some(card) = card_of(&mut self.items, id) else {
-            return;
-        };
-        card.state = match (&card.state, &card.way, &*card.what) {
-            (CardState::Open, ..) => CardState::Closed,
-            (CardState::Taking, Way::Sysman, What::Files(_)) => {
-                CardState::Changed(vec![], Some("The question was closed before that."))
-            }
-            (CardState::Taking, Way::Sysman, _) => {
-                CardState::Done(Outcome::not_started("the question was closed before that"))
-            }
-            (CardState::Taking, ..) => return self.user_did(id),
-            _ => return,
-        };
-        card.can_take_back = false;
-        mask(card, &self.teller);
-    }
-
-    fn user_did(&mut self, id: u64) {
-        let Some(card) = card_of(&mut self.items, id) else {
-            return;
-        };
-        card.state = CardState::YouDid;
-        let text = "This needed more than sysman can do. The user says that they did it themselves in a terminal. sysman did \
-                    not see what it printed.";
-        let quotes = vec![asked_for(card)];
-        self.untold.push((text.to_owned(), quotes));
-        self.look_again();
-    }
-
-    fn finish(&mut self, id: u64, state: CardState, text: String, quote: Option<Quote>) {
-        if let Some(card) = card_of(&mut self.items, id) {
-            card.state = state;
-            let quotes = [asked_for(card)].into_iter().chain(quote);
-            let quotes = quotes.filter(|q| !q.text.is_empty()).collect();
-            self.untold.push((text, quotes));
+        if let Some(card) = open_card(&mut self.items, id) {
+            card.state = CardState::Closed;
+            mask(card, &self.teller);
         }
     }
 
@@ -903,6 +658,7 @@ impl Assist {
 
     fn step(&mut self, step: StepItem) {
         use agent::State::{Done, Failed, Waiting};
+        let told = self.card_tells(&step);
         let known = self.items.iter_mut().rev().find_map(|item| match &mut item.body {
             Body::Step(known) if known.id == step.id => Some(known),
             _ => None,
@@ -910,10 +666,19 @@ impl Assist {
         let finished = |step: &StepItem| matches!(step.state, Done | Failed);
         match known {
             Some(known) if !finished(known) || finished(&step) => *known = step,
-            // The card tells how it went. That the agent did it in spite of a no is another matter.
-            _ if self.carded.contains(&step.id) && matches!(step.state, Failed | Waiting) => {}
+            _ if told && matches!(step.state, Failed | Waiting) => {}
             _ => self.push(Body::Step(step)),
         }
+    }
+
+    /// Until the yes the card has it all. That it was done in spite of a no is another matter.
+    fn card_tells(&self, step: &StepItem) -> bool {
+        let card = self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Card(card) if card.step == step.id => Some(&card.state),
+            _ => None,
+        });
+        let allowed = matches!(card, Some(CardState::Allowed | CardState::AllowedAlways));
+        card.is_some() && !(allowed && step.state == agent::State::Failed)
     }
 
     fn keep_the_last_files(&mut self) {
@@ -944,9 +709,6 @@ impl Assist {
 
 /// Not on the thread of the screen, since a large card takes a while.
 fn mask(card: &mut Card, teller: &SyncSender<News>) {
-    if let Way::You { copy, .. } = &mut card.way {
-        *copy = None;
-    }
     if card.mask != Mask::No {
         return;
     }
@@ -999,16 +761,4 @@ fn card_of(items: &mut VecDeque<Item>, id: u64) -> Option<&mut Card> {
 
 fn open_card(items: &mut VecDeque<Item>, id: u64) -> Option<&mut Card> {
     card_of(items, id).filter(|card| card.state == CardState::Open)
-}
-
-fn asked_for(card: &Card) -> Quote {
-    let text = match &*card.what {
-        What::Command { text, .. } => text.clone(),
-        What::Files(changes) => changes.iter().map(|c| c.file.as_str()).collect::<Vec<_>>().join("\n"),
-        What::Told { title, .. } => title.clone(),
-    };
-    Quote {
-        from: "what you asked for".to_owned(),
-        text,
-    }
 }

@@ -1,9 +1,8 @@
 use std::borrow::Cow;
 
-use crate::agent::message::{masked, masked_settings, plain};
+use crate::agent::message::{masked, masked_settings};
 
 const OPEN_BYTES: usize = 16 * 1024;
-const TAIL_BYTES: usize = 128 * 1024;
 const AROUND: usize = 3;
 const KEY: &str = "-----BEGIN PRIVATE KEY-----\n";
 
@@ -61,53 +60,6 @@ fn open_key(text: &str) -> Option<usize> {
         at += line.len();
     }
     key
-}
-
-/// The end of what comes in, as it came. It is masked only when it is read, so that a flood costs little.
-#[derive(Debug, Default)]
-pub(super) struct Tail {
-    bytes: Vec<u8>,
-    /// What is left begins inside of a private key.
-    in_key: bool,
-    cut: bool,
-}
-
-impl Tail {
-    pub fn push(&mut self, lines: &[u8]) {
-        self.bytes.extend_from_slice(lines);
-        if self.bytes.len() > 2 * TAIL_BYTES {
-            let from = self.bytes.len() - TAIL_BYTES;
-            let line = self.bytes[from..].iter().position(|&b| b == b'\n');
-            let from = line.map_or(self.bytes.len(), |at| from + at + 1);
-            self.in_key = ends_in_key(&self.bytes[..from], self.in_key);
-            self.bytes.drain(..from);
-            self.cut = true;
-        }
-    }
-
-    /// Whole lines without secrets, and whether some before them were left out.
-    pub fn text(&self, most: usize) -> (String, bool) {
-        let raw = String::from_utf8_lossy(&self.bytes);
-        let raw = if self.in_key {
-            format!("{KEY}{raw}")
-        } else {
-            raw.into_owned()
-        };
-        let mut text = masked_settings(&plain(&raw));
-        let Some(from) = text.len().checked_sub(most).filter(|&over| over > 0) else {
-            return (text, self.cut);
-        };
-        let line = text.as_bytes()[from - 1..].iter().position(|&b| b == b'\n');
-        text.drain(..line.map_or(text.len(), |at| from + at));
-        (text, true)
-    }
-}
-
-fn ends_in_key(bytes: &[u8], before: bool) -> bool {
-    let text = String::from_utf8_lossy(bytes);
-    let end = text.rfind("-----END ");
-    let rest = &text[end.unwrap_or(0)..];
-    redact::begins_key(rest) || before && end.is_none()
 }
 
 /// The start of a text up to the end of a line or a word, since half a secret may not look like one.
@@ -205,30 +157,6 @@ mod tests {
         assert_eq!(masked_end("ter2\nnext", true), "next");
         assert_eq!(masked_end("AA\nBB\n-----END PRIVATE KEY-----\nnext", true), "next");
         assert_eq!(masked_end("one\nnext", false), "one\nnext");
-    }
-
-    #[test]
-    fn the_end_of_a_long_output_is_what_stays_and_a_key_that_lost_its_front_is_still_one() {
-        let mut tail = Tail::default();
-        for n in 0..50_000 {
-            tail.push(format!("line {n}\n").as_bytes());
-        }
-        assert!(tail.bytes.len() <= 2 * TAIL_BYTES);
-        let (text, cut) = tail.text(100);
-        assert!(cut && text.len() <= 100 && text.starts_with("line ") && text.ends_with("line 49999\n"));
-
-        let body = "QUJDabc1\n".repeat(40_000);
-        let mut tail = Tail::default();
-        tail.push(b"before\n-----BEGIN OPENSSH PRIVATE KEY-----\n");
-        for piece in body.as_bytes().chunks(9 * 1000) {
-            tail.push(piece);
-            assert!(!tail.text(1 << 20).0.contains("QUJD"));
-        }
-        tail.push(b"-----END OPENSSH PRIVATE KEY-----\nlast\n");
-        let (text, _) = tail.text(1 << 20);
-        assert!(!text.contains("QUJD") && text.ends_with("last\n"), "{text}");
-        tail.push("more\n".repeat(60_000).as_bytes());
-        assert!(!tail.in_key && tail.text(100).0.starts_with("more"));
     }
 
     #[test]

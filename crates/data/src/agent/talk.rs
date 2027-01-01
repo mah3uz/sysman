@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, File};
+use std::fs::{DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -8,17 +8,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sysman_config::xdg;
 
-use super::apart::Apart;
-use super::find::{Launch, SETTINGS, TEMPORARY, environment};
+use super::find::Launch;
 use super::group::Group;
-use super::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
-use super::limit::{self, Held, Power};
-use super::message::{Message, Takes, last_words, plain};
+use super::keep::{self, Job, KEEPER_TAKES, Kept, Word};
+use super::message::{Message, Takes, last_words, plain, revealed};
 use super::step::{Fields, Given, Kind, Step, begins};
 use super::tree::{self, Use};
 use crate::router::{self, Way};
@@ -94,26 +92,28 @@ pub struct Ask {
     pub id: u64,
     pub step: Step,
     pub given: Given,
+    /// Whether it can be allowed for just this step.
+    pub once: bool,
+    /// Every wider way to allow it that the agent offers, in its own words.
+    pub always: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     AllowOnce,
+    /// By its place in [`Ask::always`].
+    AllowAlways(usize),
     No,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    Ready(Held),
+    Ready,
     Text(u64, String),
     Step(Step),
     Ask(Ask),
     /// This question is no longer open. Without an answer from the user it was not allowed.
     Closed(u64),
-    /// It was open until now, and [`Talk::take`] refused it to the agent. Comes at most once for each question.
-    Taken(u64),
-    /// It offered no single way to allow this just once, so it was refused.
-    RefusedForGood(Step),
     TurnOver(Stop),
     TurnFailed(Trouble),
     /// By its number: it was stopped before it went to the agent.
@@ -130,7 +130,6 @@ pub enum Event {
 enum Order {
     Say(u64, Message),
     Answer(u64, Answer),
-    Take(u64),
     Stop,
     End,
 }
@@ -143,11 +142,20 @@ enum In {
     Gone,
 }
 
+/// Answers questions from another thread than the one that has the talk.
+#[derive(Clone)]
+pub(crate) struct Answers(Sender<In>);
+
+impl Answers {
+    pub fn allow_once(&self, ask: u64) {
+        self.0.send(In::Order(Order::Answer(ask, Answer::AllowOnce))).ok();
+    }
+}
+
 /// A running agent. Dropping it ends the agent and everything that it started.
 pub struct Talk {
     orders: Sender<In>,
     keeper: i32,
-    folder: PathBuf,
     takes: Arc<OnceLock<Takes>>,
     said: AtomicU64,
     /// No message up to this number goes to the agent any more.
@@ -157,24 +165,27 @@ pub struct Talk {
 impl Talk {
     /// Returns at once; the first event says whether it is ready.
     pub fn start(launch: &Launch) -> Result<(Self, Receiver<Event>), Trouble> {
-        let state = xdg("XDG_STATE_HOME", ".local/state").join("sysman/talks");
+        let state = xdg("XDG_STATE_HOME", ".local/state").join("sysman/ask");
         Self::start_in(launch, &state, PATIENCE)
     }
 
+    /// The agent works in `folder`, which stays: what it remembers, such as a lasting yes, can belong to it.
     pub(crate) fn start_in(
         launch: &Launch,
-        state: &Path,
+        folder: &Path,
         patience: Patience,
     ) -> Result<(Self, Receiver<Event>), Trouble> {
         let failed = |e: io::Error| Trouble::NotStarted(e.to_string());
-        let held = limit::held();
-        let place = Place::make(state, launch).map_err(failed)?;
-        let kept = keep::start(&job(launch, &place)).map_err(|e| {
-            place.clear();
-            failed(e)
-        })?;
+        let private = DirBuilder::new().recursive(true).mode(0o700).create(folder);
+        private.map_err(failed)?;
+        let job = Job {
+            program: launch.program.clone(),
+            args: launch.args.clone(),
+            env: launch.env.clone(),
+            folder: folder.to_owned(),
+        };
+        let kept = keep::start(&job).map_err(failed)?;
         let keeper = kept.keeper.id() as i32;
-        let folder = place.folder.clone();
         let (orders, inbox) = mpsc::channel();
         let (events, outbox) = mpsc::channel();
         let (credit, credits) = mpsc::sync_channel(LINES_AHEAD);
@@ -200,14 +211,14 @@ impl Talk {
             takes: takes.clone(),
             stopped: stopped.clone(),
             launch: launch.clone(),
-            folder: place.work.clone(),
-            held,
+            folder: folder.to_owned(),
             patience,
             out,
             events,
             phase: Phase::Starting,
             session: String::new(),
             mode: None,
+            widened: false,
             waiting: None,
             next_id: 0,
             deadline: None,
@@ -222,11 +233,10 @@ impl Talk {
             stored: 0,
             stray: 0,
         };
-        thread::spawn(move || session.run((child, control), &place, &inbox, &credits, &said));
+        thread::spawn(move || session.run((child, control), &inbox, &credits, &said));
         let talk = Self {
             orders,
             keeper,
-            folder,
             takes,
             said: AtomicU64::new(0),
             stopped,
@@ -246,9 +256,8 @@ impl Talk {
         self.order(Order::Answer(ask, answer));
     }
 
-    /// Refuses it to the agent so that sysman can do it instead: the agent never gets a yes to what sysman does.
-    pub fn take(&self, ask: u64) {
-        self.order(Order::Take(ask));
+    pub(crate) fn answers(&self) -> Answers {
+        Answers(self.orders.clone())
     }
 
     /// Stops what it does now. Open questions are closed as not allowed, and no message that still waits is sent.
@@ -266,11 +275,6 @@ impl Talk {
         tree::usage(self.keeper)
     }
 
-    /// Of this talk. The agent may write below it.
-    pub(crate) fn folder(&self) -> &Path {
-        &self.folder
-    }
-
     pub(crate) fn keeper(&self) -> i32 {
         self.keeper
     }
@@ -283,92 +287,6 @@ impl Talk {
 impl Drop for Talk {
     fn drop(&mut self) {
         self.order(Order::End);
-    }
-}
-
-/// The folder of one talk. The agent writes only in `work` and `temporary`, not in the settings beside them.
-struct Place {
-    folder: PathBuf,
-    work: PathBuf,
-    temporary: PathBuf,
-    settings: Option<PathBuf>,
-    env: Vec<(String, String)>,
-}
-
-impl Place {
-    fn make(state: &Path, launch: &Launch) -> io::Result<Self> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let folder = state.join(format!("{}-{}", now.as_nanos(), std::process::id()));
-        let work = folder.join("work");
-        let temporary = folder.join("tmp");
-        let private = |new: &Path| fs::DirBuilder::new().recursive(true).mode(0o700).create(new);
-        for new in [&folder, &work, &temporary] {
-            private(new)?;
-        }
-        let settings = launch
-            .settings
-            .as_ref()
-            .map(|(name, text)| {
-                let file = folder.join(name);
-                fs::write(&file, text).map(|()| file)
-            })
-            .transpose()?;
-        let env = launch.apart.as_ref().map(|apart| apart.make(&folder)).transpose();
-        let env = env.inspect_err(|_| _ = fs::remove_dir_all(&folder))?;
-        Ok(Self {
-            folder,
-            work,
-            temporary,
-            settings,
-            env: env.unwrap_or_default(),
-        })
-    }
-
-    /// Keeps what the agent wrote there for the user.
-    fn clear(&self) {
-        if let Some(file) = &self.settings {
-            fs::remove_file(file).ok();
-        }
-        Apart::clear(&self.folder);
-        fs::remove_dir_all(&self.temporary).ok();
-        fs::remove_dir(&self.work).ok();
-        fs::remove_dir(&self.folder).ok();
-    }
-}
-
-fn job(launch: &Launch, place: &Place) -> Job {
-    // Held, an agent could not make them itself.
-    for folder in launch
-        .own
-        .iter()
-        .filter(|own| own.extension().is_none() && !own.exists())
-    {
-        fs::create_dir_all(folder).ok();
-    }
-    let settings = place.settings.as_deref().unwrap_or(Path::new("")).to_string_lossy();
-    let temporary = place.temporary.to_string_lossy();
-    let mut env = environment(std::env::vars_os(), &launch.passes);
-    env.extend(["TMPDIR", "TMP", "TEMP"].map(|name| (name.to_owned(), temporary.clone().into_owned())));
-    env.extend(
-        launch
-            .env
-            .iter()
-            .map(|(name, value)| (name.clone(), value.replace(TEMPORARY, &temporary))),
-    );
-    env.extend(place.env.iter().cloned());
-    let mut writable = limit::narrow(launch.own.iter().cloned(), &std::env::home_dir().unwrap_or_default());
-    writable.extend([place.work.clone(), place.temporary.clone()]);
-    writable.extend(launch.apart.as_ref().and_then(|apart| apart.writable(&place.folder)));
-    Job {
-        program: launch.program.clone(),
-        args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
-        env,
-        folder: place.work.clone(),
-        hold: if limit::helps() {
-            Hold::All(writable)
-        } else {
-            Hold::Nothing
-        },
     }
 }
 
@@ -429,7 +347,9 @@ struct Asked {
     reply_to: Value,
     step: Step,
     given: Given,
-    allow: String,
+    once: Option<String>,
+    /// Each with the words for it.
+    always: Vec<(String, String)>,
     refuse: Option<String>,
 }
 
@@ -438,13 +358,14 @@ struct Session {
     stopped: Arc<AtomicU64>,
     launch: Launch,
     folder: PathBuf,
-    held: Held,
     patience: Patience,
     out: Sender<Vec<u8>>,
     events: Sender<Event>,
     phase: Phase,
     session: String,
     mode: Option<String>,
+    /// The user gave a lasting yes, which in some agents is a mode of its own.
+    widened: bool,
     waiting: Option<u64>,
     next_id: u64,
     deadline: Option<Instant>,
@@ -473,7 +394,7 @@ pub(crate) struct Told {
 
 impl Told {
     /// After the control pipe was closed. `next` gives what else is said until nothing more comes.
-    pub fn settle(&mut self, keeper: &mut Child, mut next: impl FnMut() -> Option<Option<Word>>, held: bool) {
+    pub fn settle(&mut self, keeper: &mut Child, mut next: impl FnMut() -> Option<Option<Word>>) {
         let_go(keeper);
         while !self.all {
             match next() {
@@ -482,9 +403,7 @@ impl Told {
             }
         }
         if let Some(folder) = self.group.take().filter(|_| !self.gone) {
-            let ended = Group::open(&folder).is_ok_and(|group| group.end(KILL_TAKES));
-            // What can write anywhere, or ask others to, could have left its group.
-            self.gone = ended && held;
+            self.gone = Group::open(&folder).is_ok_and(|group| group.end(KILL_TAKES));
         }
     }
 
@@ -517,22 +436,20 @@ impl Session {
     fn run(
         mut self,
         (mut keeper, control): (Child, File),
-        place: &Place,
         inbox: &Receiver<In>,
         credits: &Receiver<()>,
         said: &Receiver<Vec<u8>>,
     ) {
         let mut told = Told::default();
         let ended = self.talk(inbox, credits, &mut told);
-        let Self { out, events, held, .. } = self;
+        let Self { out, events, .. } = self;
         drop((out, control));
         let next = || match inbox.recv_timeout(LAST_WORDS_TAKE) {
             Ok(In::Word(word)) => Some(Some(word)),
             Ok(In::Gone) | Err(_) => None,
             Ok(_) => Some(None),
         };
-        told.settle(&mut keeper, next, held.stops(Power::WriteFiles));
-        place.clear();
+        told.settle(&mut keeper, next);
         let trouble = match ended {
             Ok(()) => None,
             Err(Trouble::Crashed { .. }) => {
@@ -640,21 +557,17 @@ impl Session {
             }
             Order::Answer(id, answer) => {
                 if let Some(at) = self.asks.iter().position(|a| a.id == id) {
-                    let ask = self.asks.remove(at);
+                    let mut ask = self.asks.remove(at);
                     let option = match answer {
-                        Answer::AllowOnce => Some(ask.allow),
-                        Answer::No => ask.refuse,
+                        Answer::AllowOnce => ask.once.or(ask.refuse),
+                        Answer::AllowAlways(way) if way < ask.always.len() => {
+                            self.widened = true;
+                            Some(ask.always.swap_remove(way).0)
+                        }
+                        Answer::AllowAlways(_) | Answer::No => ask.refuse,
                     };
                     self.outcome(&ask.reply_to, option);
                     self.tell(Event::Closed(id));
-                    self.heard();
-                }
-            }
-            Order::Take(id) => {
-                if let Some(at) = self.asks.iter().position(|a| a.id == id) {
-                    let ask = self.asks.remove(at);
-                    self.outcome(&ask.reply_to, ask.refuse);
-                    self.tell(Event::Taken(id));
                     self.heard();
                 }
             }
@@ -693,6 +606,7 @@ impl Session {
             return self.next();
         };
         self.phase = Phase::Working;
+        self.widened = false;
         (self.received, self.retained, self.stray) = (0, 0, 0);
         self.steps.retain(|_, fields| !fields.finished());
         self.stored = self.steps.values().map(Fields::bytes).sum();
@@ -774,8 +688,8 @@ impl Session {
                 let result = result?;
                 let session = result.get("sessionId").and_then(Value::as_str);
                 self.session = session.ok_or(Trouble::Garbled)?.to_owned();
-                if let Some(apart) = &self.launch.apart {
-                    apart.opened(result)?;
+                if self.launch.acts_through {
+                    has_model(result)?;
                 }
                 if self.launch.modes.is_empty() {
                     self.ready();
@@ -817,7 +731,7 @@ impl Session {
     fn ready(&mut self) {
         self.phase = Phase::Idle;
         self.deadline = None;
-        self.tell(Event::Ready(self.held.clone()));
+        self.tell(Event::Ready);
         self.next();
     }
 
@@ -858,13 +772,19 @@ impl Session {
         Ok(())
     }
 
-    /// Before it was set, an agent may still report the mode that it woke up in.
-    fn stays(&self, mode: Option<&str>) -> Going {
+    /// Before it was set, an agent may still report the mode that it woke up in. One that only plans changes nothing.
+    fn stays(&mut self, mode: Option<&str>) -> Going {
         let set = !matches!(self.phase, Phase::Starting | Phase::Opening | Phase::Setting);
         match (mode, &self.mode) {
-            (Some(now), Some(asked)) if set && now != asked => Err(Trouble::DoesNotAsk),
-            _ => Ok(()),
+            (Some(now), Some(asked)) if set && now != asked && now != "plan" => {
+                if !std::mem::take(&mut self.widened) {
+                    return Err(Trouble::DoesNotAsk);
+                }
+                self.mode = Some(now.to_owned());
+            }
+            _ => {}
         }
+        Ok(())
     }
 
     fn step(&mut self, update: &Value, asks: bool) -> Option<Step> {
@@ -878,12 +798,11 @@ impl Session {
         let step = fields.step(id);
         self.stored += fields.bytes();
         self.retained += step.bytes();
-        let changes_mode = fields.changes_mode();
         let given = fields.given().clone();
         while let Some(at) = self
             .asks
             .iter()
-            .position(|a| a.step.id == id && (changes_mode || a.given != given || !a.step.asks_the_same(&step)))
+            .position(|a| a.step.id == id && (a.given != given || !a.step.asks_the_same(&step)))
         {
             let ask = self.asks.remove(at);
             self.outcome(&ask.reply_to, ask.refuse);
@@ -919,16 +838,23 @@ impl Session {
             (same == 1).then(|| id.to_owned())
         };
         let refuse = options.iter().find(|o| o["kind"] == "reject_once").and_then(id_of);
-        let once: Vec<_> = options.iter().filter(|o| o["kind"] == "allow_once").collect();
-        let allow = match once[..] {
-            [only] => id_of(only),
-            _ => None,
-        };
-        let changes_mode = self.steps.get(&step.id).is_some_and(Fields::changes_mode);
-        let Some(allow) = allow.filter(|_| !changes_mode) else {
-            self.outcome(reply_to, refuse);
-            return self.tell(Event::RefusedForGood(step));
-        };
+        let (mut once, mut always) = (vec![], vec![]);
+        for option in options {
+            let way = || Some((id_of(option)?, revealed(option["name"].as_str().unwrap_or_default())));
+            match option["kind"].as_str() {
+                Some("allow_once") => once.extend(way()),
+                Some("allow_always") => always.extend(way()),
+                _ => {}
+            }
+        }
+        // Of several, none is for just this step.
+        if once.len() > 1 {
+            always.splice(..0, once.drain(..));
+        }
+        // A wider yes to leave a mode is one to a mode that no longer asks.
+        if self.steps.get(&step.id).is_some_and(Fields::changes_mode) {
+            always.clear();
+        }
         let given = self
             .steps
             .get(&step.id)
@@ -941,10 +867,18 @@ impl Session {
             reply_to: reply_to.clone(),
             step: asked,
             given: given.clone(),
-            allow,
+            once: once.pop().map(|(id, _)| id),
+            always,
             refuse,
         });
-        self.tell(Event::Ask(Ask { id, step, given }));
+        let asked = self.asks.last().expect("just put there");
+        self.tell(Event::Ask(Ask {
+            id,
+            step,
+            given,
+            once: asked.once.is_some(),
+            always: asked.always.iter().map(|(_, words)| words.clone()).collect(),
+        }));
         self.heard();
     }
 
@@ -957,6 +891,20 @@ impl Session {
         self.tell(Event::Closed(ask.id));
         self.heard();
         true
+    }
+}
+
+/// Some of what goose takes for a model is another assistant, which acts by the rules that it has itself.
+fn has_model(session: &Value) -> Going {
+    let options = session["configOptions"].as_array().map_or(&[][..], Vec::as_slice);
+    let provider = options.iter().find(|option| option["id"] == "provider");
+    let assistant = |name: &str| {
+        name.ends_with("-acp") || ["claude-code", "codex", "cursor-agent", "gemini-cli"].contains(&name)
+    };
+    match provider.and_then(|provider| provider["currentValue"].as_str()) {
+        None | Some("") => Err(Trouble::NeedsLogin("No model is set up.".into())),
+        Some(name) if assistant(name) => Err(Trouble::ActsThrough(name.to_owned())),
+        Some(_) => Ok(()),
     }
 }
 

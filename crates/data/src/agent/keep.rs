@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::group::Group;
-use super::{limit, tree};
+use super::tree;
 
 pub const ARGUMENT: &str = "--agent-keeper";
 
@@ -28,20 +28,9 @@ pub(crate) const KEEPER_TAKES: Duration = Duration::from_secs(10);
 pub(crate) struct Job {
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// All of it; nothing is inherited.
+    /// On top of what sysman itself has.
     pub env: BTreeMap<String, String>,
     pub folder: PathBuf,
-    pub hold: Hold,
-}
-
-/// The child does not start if one is asked for and the kernel then refuses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Hold {
-    Nothing,
-    /// All that the kernel can hold. Only these places may be written to.
-    All(Vec<PathBuf>),
-    /// Only the way to sockets of others, except these.
-    Sockets(Vec<PathBuf>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,12 +191,6 @@ fn read_job(control: &mut File) -> io::Result<Job> {
 }
 
 fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Child, Option<Group>)> {
-    let needed = |rules: Option<_>| rules.ok_or_else(|| io::Error::other("the kernel does not hold it"));
-    let rules = match &job.hold {
-        Hold::Nothing => None,
-        Hold::All(writable) => Some(needed(limit::ruleset(writable)?)?),
-        Hold::Sockets(open) => Some(needed(limit::sockets(open)?)?),
-    };
     #[cfg(any(test, feature = "test-support"))]
     let group = (!job.env.contains_key(super::tests::NO_GROUP))
         .then(Group::make)
@@ -219,7 +202,6 @@ fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Chi
     let mut command = Command::new(&job.program);
     command
         .args(&job.args)
-        .env_clear()
         .envs(&job.env)
         .current_dir(&job.folder)
         .stdin(stdin)
@@ -235,8 +217,7 @@ fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Chi
             if let Some(entrance) = &entrance {
                 libc::write(entrance.as_raw_fd(), c"0".as_ptr().cast(), 1);
             }
-            limit::no_more_rights()?;
-            rules.as_ref().map_or(Ok(()), limit::restrict)
+            Ok(())
         });
     }
     let child = command.spawn()?;
