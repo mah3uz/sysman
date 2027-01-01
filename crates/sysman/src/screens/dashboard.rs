@@ -41,7 +41,7 @@ use crate::ui::widgets::app_icon::{app_icon, known_icon};
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::layout;
-use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::legend::{legend, legend_of};
 use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -1228,7 +1228,7 @@ impl Dashboard {
                             .y(YScale::Fit(10.))
                             .height(px(RAIL_CHART_HEIGHT)),
                     )
-                    .child(legend(self.width_s, cx)),
+                    .child(legend_of(&[(t.orange, "CPU"), (t.red, "GPU")], self.width_s, cx)),
             )
             .child(section(IconName::Activity, "Top CPU", cx).child(top_list(
                 "top-cpu",

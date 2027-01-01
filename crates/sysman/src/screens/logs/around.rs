@@ -16,7 +16,7 @@ use crate::data::logs::{Around, End, Index, NEAR_MAX, Reach, Row, Side, Stop, en
 use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::section;
-use crate::ui::widgets::mark::row_mark;
+use crate::ui::widgets::mark::row_mark_said;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{caption, mono};
 
@@ -354,7 +354,7 @@ impl Logs {
                             .hover(|d| d.bg(t.card_hover))
                             .on_click(cx.listener(move |this, _, _, cx| this.select_near(key, cx)))
                     })
-                    .child(row_mark(priority_tone(l.priority), t).h(rem_px(10.)))
+                    .child(row_mark_said("logs-near-level", priority_tone(l.priority), t))
                     .child(
                         div()
                             .flex_shrink_0()

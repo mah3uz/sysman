@@ -34,7 +34,7 @@ use crate::ui::widgets::inspector::{
     Outcome, action, actions, chart_section, fact, facts_card, outcome, section, sections, state_line, title,
 };
 use crate::ui::widgets::listening::{in_order, socket, sockets};
-use crate::ui::widgets::mark::{Tone, row_mark};
+use crate::ui::widgets::mark::{Tone, row_mark_said};
 use crate::ui::widgets::range::{Scope, not_kept, range_picker};
 use crate::ui::widgets::text::{caption, caption_said, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
@@ -262,7 +262,7 @@ fn track(runs: &[Run], open: &dyn Fn(&Run) -> bool, now_us: u64) -> Vec<(f32, f3
 
 pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
     let t = theme(cx);
-    let rows = lines.iter().map(|l| {
+    let rows = lines.iter().enumerate().map(|(i, l)| {
         let tone = match l.priority {
             0..=3 => Tone::Bad,
             4 => Tone::Warning,
@@ -273,7 +273,7 @@ pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
             .flex()
             .flex_row()
             .gap(rem_px(7.))
-            .child(row_mark(tone, t).mt(rem_px(2.)))
+            .child(row_mark_said(("service-line", i), tone, t).mt(rem_px(2.)))
             .child(text.flex_1().min_w_0().line_clamp(LINE_ROWS))
             .child(
                 caption(when(l.t_us), cx)

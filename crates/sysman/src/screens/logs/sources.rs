@@ -179,13 +179,8 @@ impl Logs {
             Span::Last(_) => b.last_us >= self.view.range.0,
             Span::Exact { .. } => b.last_us >= self.view.range.0 && b.first_us <= self.view.range.1,
         };
-        let (state, state_colour) = match b.end {
-            _ if !in_scope => (None, t.text_secondary),
-            BootEnd::Running => (Some("Running"), t.text_secondary),
-            BootEnd::Clean => (Some("Clean shutdown"), t.text_secondary),
-            BootEnd::Abrupt => (Some("Ended without shutdown"), t.red),
-            BootEnd::Unknown => (None, t.text_secondary),
-        };
+        let state = ending(b.end, in_scope);
+        let state_colour = if abrupt { t.red } else { t.text_secondary };
         let own_only = self.own_only();
         let dumps = self.status.is_none_or(|s| s.crash_reports);
         let tally = in_scope.then(|| tally(b, own_only, dumps)).flatten();
@@ -416,6 +411,17 @@ fn tally(b: &BootSummary, own_only: bool, crash_reports: bool) -> Option<String>
     Some(none)
 }
 
+/// A start that ended without a shutdown says so even outside the chosen time: its red card claims as much.
+fn ending(end: BootEnd, in_scope: bool) -> Option<&'static str> {
+    match end {
+        BootEnd::Abrupt => Some("Ended without shutdown"),
+        _ if !in_scope => None,
+        BootEnd::Running => Some("Running"),
+        BootEnd::Clean => Some("Clean shutdown"),
+        BootEnd::Unknown => None,
+    }
+}
+
 fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElement + use<> {
     let lost = older.end == BootEnd::Abrupt;
     let colour = if lost { t.red } else { t.text_tertiary };
@@ -447,6 +453,12 @@ fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_that_ended_without_shutdown_says_so_outside_the_chosen_time() {
+        assert_eq!(ending(BootEnd::Abrupt, false), Some("Ended without shutdown"));
+        assert_eq!(ending(BootEnd::Clean, false), None);
+    }
 
     #[test]
     fn a_start_without_crash_reports_does_not_claim_none_happened() {

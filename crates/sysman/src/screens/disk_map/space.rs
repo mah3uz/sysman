@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gpui::{App, Div, Hsla, InteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
+use gpui::{App, Div, InteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -11,8 +11,7 @@ use crate::charts::format::{bytes, plural};
 use crate::data::diskmap::{OTHER_FS, ROOT, Tree};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
-use crate::ui::widgets::legend::square;
-use crate::ui::widgets::meter::meter;
+use crate::ui::widgets::meter::{Part, named_meter, names};
 use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::text::{body, footnote};
 
@@ -77,41 +76,8 @@ fn reasons(root: &Path, fs: &Filesystem, tree: &Tree, snapshots: bool) -> Vec<St
     out
 }
 
-pub(super) struct Part {
-    pub colour: Hsla,
-    pub name: SharedString,
-    pub bytes: u64,
-    pub detail: Option<SharedString>,
-    pub fills: bool,
-}
-
 pub(super) fn bar(parts: Vec<Part>, whole: u64, end: Div, cx: &App) -> Div {
     let t = theme(cx);
-    let filled = parts.iter().filter(|p| p.fills).map(|p| (p.colour, p.bytes));
-    let track = meter(filled, whole, cx);
-    let names = parts.iter().map(|p| {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(6.))
-            .map(|d| match p.detail {
-                Some(_) => d.min_w_0(),
-                None => d.flex_shrink_0(),
-            })
-            .child(square(p.colour).flex_shrink_0())
-            .child(div().flex_shrink_0().child(p.name.clone()))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(t.weight_medium)
-                    .text_color(t.text)
-                    .child(bytes(p.bytes as f64)),
-            )
-            .when_some(p.detail.clone(), |d, detail| {
-                d.child(div().min_w_0().truncate().child(detail))
-            })
-    });
     hairline_bottom(
         div()
             .flex()
@@ -128,16 +94,11 @@ pub(super) fn bar(parts: Vec<Part>, whole: u64, end: Div, cx: &App) -> Div {
             .flex()
             .flex_row()
             .items_center()
-            .h(rem_px(20.))
             .gap(rem_px(16.))
-            .text_size(t.caption)
-            .text_color(t.text_secondary)
-            .font_features(t.numbers.clone())
-            .children(names)
-            .child(div().flex_1())
+            .child(names(&parts, cx).flex_1())
             .child(end),
     )
-    .child(track)
+    .child(named_meter(&parts, whole, cx))
 }
 
 impl DiskMap {

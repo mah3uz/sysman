@@ -37,7 +37,7 @@ use crate::ui::views;
 use crate::ui::widgets::app_icon::{card, no_app_icon, room};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::folder::folder;
-use crate::ui::widgets::meter::meter;
+use crate::ui::widgets::meter::{Part, named_meter, names};
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::state::spinner;
@@ -500,16 +500,27 @@ impl FreeSpace {
                 )
                 .child(footnote_said(format!("free of {}", bytes(s.total as f64)), cx))
         });
-        let track = space.map(|(_, s)| {
+        let parts = space.map(|(_, s)| {
             let found = totals(store.items.iter().filter(here));
             let used = (s.total - s.free).saturating_sub(found.all());
-            let parts = [
-                (t.text_tertiary, used),
-                (t.teal, found.comes_back),
-                (t.purple, found.loses_past),
-                (t.blue, found.look_first),
-            ];
-            meter(parts, s.total, cx)
+            let part = |colour, name: &'static str, bytes, fills| Part {
+                colour,
+                name: name.into(),
+                bytes,
+                detail: None,
+                fills,
+            };
+            let sizes = [found.comes_back, found.loses_past, found.look_first];
+            let mut parts = vec![part(t.text_tertiary, "Everything else", used, true)];
+            parts.extend(
+                GROUPS
+                    .iter()
+                    .zip(sizes)
+                    .map(|(&g, bytes)| part(colour(g, t), kind(g).name, bytes, true)),
+            );
+            parts.retain(|p| p.bytes > 0);
+            parts.push(part(t.text.opacity(0.16), "Free", s.free, false));
+            (parts, s.total)
         });
         (space.is_some() || !store.items.is_empty()).then(|| {
             hairline_bottom(
@@ -533,7 +544,11 @@ impl FreeSpace {
                     .child(words)
                     .children(free),
             )
-            .children(track)
+            .children(
+                parts
+                    .iter()
+                    .flat_map(|(parts, total)| [named_meter(parts, *total, cx), names(parts, cx)]),
+            )
         })
     }
 

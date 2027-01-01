@@ -19,7 +19,7 @@ use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::theme;
 use crate::ui::views::View;
 use crate::ui::widgets::mark::ToneColour as _;
-use crate::ui::widgets::mark::{Tone, dot};
+use crate::ui::widgets::mark::{Tone, dot, dot_said};
 use crate::ui::widgets::save::Export;
 use crate::ui::widgets::table::{self, State, absent_because, disclosure, number, text};
 
@@ -589,7 +589,12 @@ impl table::Rows for List {
         };
         let what = blocked::say(line, &self.groups);
         let (count, result) = (thousands(line.count as i64), line.result());
-        format!("{what}, {result}, {count} times, last {}", when(line.last_us))
+        let look = if worth_a_look(line) {
+            ", Worth a look: make sure that you did this"
+        } else {
+            ""
+        };
+        format!("{what}, {result}, {count} times, last {}{look}", when(line.last_us))
     }
 
     fn cell(&self, row: usize, col: Col, cx: &mut Context<State<Self>>) -> AnyElement {
@@ -631,7 +636,10 @@ impl table::Rows for List {
             Col::Change if line.get(Field::Key).is_some() || worth_a_look(line) => {
                 let value = |f| line.get(f).map_or(String::new(), |v| v.to_string());
                 beside()
-                    .children(worth_a_look(line).then(|| dot(Tone::Warning.colour(t), 6.)))
+                    .children(
+                        worth_a_look(line)
+                            .then(|| dot_said(Tone::Warning.colour(t), "Worth a look: make sure that you did this")),
+                    )
                     .child(div().flex_shrink_0().text_color(main).child(value(Field::Change)))
                     .child(text(value(Field::Key), quiet))
                     .into_any_element()

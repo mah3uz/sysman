@@ -46,7 +46,7 @@ use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets;
 use crate::ui::widgets::hairline_bottom;
-use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, banner, reading, state};
@@ -619,11 +619,32 @@ impl Services {
                 let times = clock_ticks(from as f64, to as f64, most).into_iter();
                 times.map(|(t, label)| (at(t as i64), label)).collect()
             };
-            div().pb(rem_px(6.)).flex().flex_col().children(rows).child(
-                timeline::ticks(ticks.into_iter().filter(|(f, _)| *f > 0.02), cx)
-                    .ml(rem_px(labels))
-                    .mt(rem_px(2.)),
-            )
+            let kinds = [(false, Tone::Bad, "Failed"), (true, Tone::Warning, "Kept restarting")];
+            let legend = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_x(rem_px(14.))
+                .mt(rem_px(4.))
+                .text_size(t.caption)
+                .text_color(t.text_secondary)
+                .children(
+                    kinds
+                        .into_iter()
+                        .filter(|k| failures.iter().take(LANES).any(|f| f.loops == k.0))
+                        .map(|(_, tone, word)| status(tone.colour(t), word)),
+                );
+            div()
+                .pb(rem_px(6.))
+                .flex()
+                .flex_col()
+                .children(rows)
+                .child(
+                    timeline::ticks(ticks.into_iter().filter(|(f, _)| *f > 0.02), cx)
+                        .ml(rem_px(labels))
+                        .mt(rem_px(2.)),
+                )
+                .child(legend)
         });
         hairline_bottom(
             div()

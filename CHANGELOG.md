@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Marks say what they mean:** lines, stripes, dots, badges and counts now name themselves beside them or when pointed
+  at, among them the line of Free Up Space, the lines of two-coloured charts, a sleep in any chart, and connections just
+  opened or closed.
 - **Laptops:** sysman now records what the whole computer draws, each battery's watts, the screen's brightness and how
   long the processor slept deeply, each where the hardware gives it (contributed by Airradda). Energy shows them on a
   laptop, and Explorer has a chart for each.

@@ -430,7 +430,13 @@ impl<R: Rows> TableDelegate for Table<R> {
         let age = self.rows.age(row);
         let key = self.rows.key(row);
         let selected = key.is_some() && key == self.rows.selected();
-        let name = SharedString::from(self.rows.name(row, cx));
+        let mut name = self.rows.name(row, cx);
+        match age {
+            Age::New => name.push_str(", just opened"),
+            Age::Gone => name.push_str(", just closed"),
+            Age::Steady => {}
+        }
+        let name = SharedString::from(name);
         div()
             .id(("row", row))
             .role(Role::Row)

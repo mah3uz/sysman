@@ -5,6 +5,7 @@ use super::*;
 use crate::data::conn_history::tests::Recorded;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
+use crate::ui::widgets::met;
 use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
 use crate::ui::widgets::table::{self, Col as _};
 use crate::ui::widgets::timeline::Brushed;
@@ -307,4 +308,16 @@ fn a_connection_is_copied_and_opened_from_the_list_alone(cx: &mut TestAppContext
         copied.is_some_and(|c| c.contains('\t')),
         "Ctrl+C takes the row, as its menu does"
     );
+}
+
+#[gpui::test]
+fn a_connection_just_opened_or_closed_says_so(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Network, View::Connections, Link::default(), cx);
+    fill(&shell, 100., cx);
+    let rows = vec![connection(3, Some("curl"), "192.0.2.9", 80)];
+    screen(&shell, cx).update(cx, |this, cx| this.apply(Ok(reading(102., rows)), cx));
+    let said: Vec<String> = met(cx).iter().filter_map(|e| e.label().map(str::to_owned)).collect();
+    let row = |with: &str| said.iter().any(|l| l.ends_with(with));
+    assert!(row(", just opened") && row(", just closed"), "{said:?}");
 }
