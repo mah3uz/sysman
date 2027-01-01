@@ -82,6 +82,8 @@ malformed process, a vanished device) is skipped, never a module failure.
 | --- | --- | --- | --- |
 | system, cpu, memory, pressure, hwmon, gpu, disk, net | 2 s | | |
 | processes, cgroups | 10 s | | `processes.table` (all rows) stays out of the crash log |
+| display | 10 s | | backlight level: firmware, else platform, else raw of a lit panel |
+| platform | 10 s | | whole computer's watts from one source: Apple's sensor, else the battery unplugged, else RAPL `psys` |
 | helper | 10 s | | |
 | fs | 30 s | | |
 | netinfo, storage, power | 60 s | yes | |
@@ -988,7 +990,7 @@ these and nothing else.
       the 180 ns of the byte counters.
 - **In sysmand.** A `HelperClient`, shared through `Sys`, asks once per tick
   when the socket exists: one connection per request, a 500 ms limit, and one
-  reading shared by every module of the tick. It feeds `cpu.power_w` (only
+  reading shared by every module of the tick. It feeds `cpu.power_w` and `platform`'s `psys` (only
   when `energy_uj` is not readable directly), the process rows (`read_bps`,
   `write_bps` and `fds` where the scan could not read them; `net_rx_bps` and
   `net_tx_bps` for all; matched by pid and start time) and `storage.smart`.
@@ -1769,7 +1771,9 @@ collector's output is tested to round-trip through them.
 - `gpu`: `devices.<pci>` with `vendor`, `driver`, `backend` and common optional
   fields; `processes[]` from NVML or DRM fdinfo; `backend_errors.<pci>`.
 - `cpu`: usage with guest time split out, per-core use and frequency, `temp_c`
-  (package), `temps_c` (CCD/core), `power_w` (RAPL where readable); meta has
+  (package), `temps_c` (CCD/core), `power_w` (RAPL where readable),
+  `deep_idle_pct` (deepest cpuidle state, on the reading that ends a 10 s window),
+  `package_c10_pct` (where Linux counts it); meta has
   vendor and topology (L3 groups, hybrid core types, preferred-core ranking).
 - `processes`: top lists by CPU, memory and I/O, totals by name, and `table`
   (every row, kept out of the crash log); rows carry `start_time`. A `table`

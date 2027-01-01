@@ -309,12 +309,12 @@ for = 60
 | Module | Interval | Collects | Options (default) |
 | --- | --- | --- | --- |
 | `system` | 2 s | load, uptime, tasks, context switches, interrupts, forks, open files | |
-| `cpu` | 2 s | total and per-state use, per-core use and frequency, package and CCD/core temperatures, package C10 residency and RAPL power where readable, topology | `per_core` (true), `frequency` (true) |
+| `cpu` | 2 s | total and per-state use, per-core use and frequency, package and CCD/core temperatures, time in deep idle, RAPL power where readable, topology | `per_core` (true), `frequency` (true) |
 | `memory` | 2 s | RAM and swap breakdown, paging, OOM kills, zram, ZFS ARC | |
 | `pressure` | 2 s | PSI stall time for CPU, memory, I/O, IRQ | |
 | `hwmon` | 2 s | every board sensor: temperatures, fans, voltages, power | `chip_intervals` (`{ nct67 = 10 }`), `sensors` (none) |
 | `gpu` | 2 s | per-device utilisation, memory, temperature, power, clocks, fan, throttling; per-process use | `processes` (true) |
-| `display` | 10 s | Intel backlight brightness percentage | |
+| `display` | 10 s | screen brightness, where there is a backlight | |
 | `disk` | 2 s | per-drive throughput, IOPS, latency, busy time, queue depth | `partitions` (false), `exclude` (`["loop"]`) |
 | `net` | 2 s | per-interface rates, errors, drops, Wi-Fi signal; TCP and sockets | `exclude` (`["lo", "veth"]`) |
 | `processes` | 10 s | every process (stored as history) and top lists by CPU, memory, I/O | `top_n` (10), `io` (true), `groups` (true), `cmdline_max` (200) |
@@ -322,27 +322,12 @@ for = 60
 | `fs` | 30 s | space and inodes per filesystem (bind mounts and subvolumes counted once) | `exclude_fstypes` (`["squashfs", "iso9660"]`) |
 | `netinfo` | 60 s | addresses, link state, default routes, DNS | `exclude` (`["lo", "veth"]`) |
 | `storage` | 60 s | drive inventory and state, btrfs device errors and missing devices | `exclude` (`["loop", "zram"]`) |
-| `power` | 60 s | batteries, AC, peripheral batteries, Intel platform power | |
+| `platform` | 10 s | what the whole computer draws, where a sensor, the battery or the firmware says | |
+| `power` | 60 s | batteries with their charge and watts, AC, peripheral batteries | |
 
-These optional history series appear when the hardware provides valid readings.
-
-- `/cpu/package_c10_pct` is the change in Linux's
-  `low_power_idle_cpu_residency_us` divided by monotonic elapsed microseconds,
-  expressed as a percentage. This counter represents package C10 on the
-  Framework 13 with 11th Gen Intel. Other platforms may define low-power idle
-  differently. The first reading, counter resets and invalid intervals leave gaps.
-- `/power/BAT1/power_w` uses the supply's native `power_now` in microwatts.
-  For any battery without it, Sysman multiplies the magnitude of `current_now`
-  in microamps by `voltage_now` in microvolts and divides by 10¹². Check
-  `status` for charge direction. The supply name varies by machine.
-- `/power/platform_w` averages Intel RAPL `psys` energy over the power interval.
-  It uses the optional helper when direct access is restricted. The calculation
-  allows one wrap at `max_energy_range_uj` and skips missing, unchanged or
-  invalid counters and estimates above 500 W. Platform coverage depends on
-  firmware and can overlap CPU power. Avoid adding the two readings together.
-- `/display/brightness_pct` is 100 × `actual_brightness / max_brightness`
-  for `intel_backlight`. It tracks the backlight setting as a proxy for display
-  load and does not measure watts or perceived luminance.
+`/platform/power_w` comes from one source at a time, named in `source`: Apple's system sensor, else the battery while
+unplugged, else Intel's platform counter. `/cpu/deep_idle_pct` is the share of time the processor cores spent in their
+deepest sleep. Each of these, and `/display/brightness_pct`, is there only where the hardware gives it.
 
 `exclude` lists are name prefixes. `chip_intervals` maps hwmon chip-name
 prefixes to seconds: some Super I/O chips (nct67xx) cost several percent of a

@@ -310,8 +310,9 @@ mod tests {
             "battery",
             "the battery wins while unplugged"
         );
+        assert!(p.previous.is_none(), "no figure may span the time on the battery");
         let _f = supply(f, "AC", &[("online", "1")]);
-        assert_eq!(sample(&mut p), None, "no figure across the time on the battery");
+        assert_eq!(sample(&mut p), None);
     }
 
     #[test]

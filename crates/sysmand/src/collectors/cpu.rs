@@ -80,7 +80,7 @@ impl Residency {
 
 const IDLE_WINDOW: Duration = Duration::from_secs(10);
 /// How often the states are looked up again, as one can be turned on again at any time.
-const IDLE_LOOK: Duration = Duration::from_secs(60);
+const IDLE_LOOK: Duration = Duration::from_secs(300);
 const SHALLOW: [&str; 5] = ["POLL", "WFI", "C1", "C1E", "C1_ACPI"];
 
 /// One CPU's deepest enabled idle state, with its files kept open.
