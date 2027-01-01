@@ -88,6 +88,24 @@ systemctl --user enable --now sysmand
 
 `sudo apt remove sysman` removes it and stops the helper.
 
+### NixOS
+
+`nix run github:mah3uz/sysman` opens the app to try it; live readings and history
+need the collector, which the module starts for each user at login. Add the
+flake to your configuration:
+
+```nix
+inputs.sysman.url = "github:mah3uz/sysman";
+inputs.sysman.inputs.nixpkgs.follows = "nixpkgs";
+
+# among the system's modules
+imports = [ inputs.sysman.nixosModules.default ];
+services.sysman.enable = true;
+```
+
+[The helper](#the-helper) is off; `services.sysman.helper.enable = true;` turns
+it on for members of `wheel`. Remove the lines and rebuild to remove sysman.
+
 ### Other distributions
 
 `install.sh` installs the prebuilt x86_64 release under `/usr/local` with sudo,
@@ -119,6 +137,7 @@ Enable it with:
 sudo systemctl enable --now sysman-helper
 ```
 
+On NixOS set `services.sysman.helper.enable = true;` instead and rebuild.
 Add yourself to that group if you are not in it, and log in again.
 
 ### From source
