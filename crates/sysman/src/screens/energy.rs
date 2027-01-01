@@ -319,6 +319,11 @@ pub fn measured_by(source: Measured) -> &'static str {
     }
 }
 
+/// Whether a reading not every computer has gets a place: it is there now, or was in the range.
+pub fn offered(now: Option<f64>, history: &[Bucket]) -> bool {
+    now.is_some() || !history.is_empty()
+}
+
 /// The busiest process groups and each one's share of all processes' CPU time.
 pub fn consumers(groups: &[(String, f64)], all_cpu: f64, n: usize) -> Vec<(String, f64)> {
     let total = all_cpu.max(groups.iter().map(|g| g.1).sum());
@@ -977,10 +982,6 @@ impl Energy {
             .unwrap_or_else(|| (Rc::from(Vec::new()), (0., 1.), 1))
     }
 
-    fn recorded(&self, key: &str) -> bool {
-        self.merged.get(key).is_some_and(|m| !m.0.is_empty())
-    }
-
     fn gap_s(width: i64) -> f64 {
         (width as f64 * 1.5).max(30. * 2.5)
     }
@@ -1247,7 +1248,7 @@ impl Energy {
             "1 year",
             cx,
         ));
-        if snap.asleep.is_some() || self.recorded("asleep") {
+        if offered(snap.asleep, &self.series("asleep").0) {
             cards.push(self.metric_card(
                 "card-asleep",
                 CardKind::Asleep,
@@ -1555,11 +1556,11 @@ impl Energy {
 
     /// What the whole computer draws, where something measures it; beside the parts, never summed with them.
     fn whole_panel(&self, snap: &Snapshot, cx: &App) -> Option<impl IntoElement + use<>> {
-        if snap.whole.is_none() && !self.recorded("whole") {
+        let (data, _, w) = self.series("whole");
+        if !offered(snap.whole.map(|w| w.0), &data) {
             return None;
         }
         let t = theme(cx);
-        let (data, _, w) = self.series("whole");
         let (value, source) = snap.whole_now();
         let chart = self
             .chart(&self.charts.whole, "whole")
@@ -2676,6 +2677,13 @@ mod tests {
         let mut desktop = fixture::power(fixture::Scene::Plugged);
         desktop.remove("BAT0");
         assert_eq!(now(desktop).0, "–", "no battery, so it will never be measured there");
+    }
+
+    #[test]
+    fn a_reading_the_computer_never_gave_takes_no_place_and_one_that_stopped_keeps_its_history() {
+        assert!(!offered(None, &[]));
+        assert!(offered(None, &[bucket(0, 9.6)]), "plugged in, the unplugged hours stay");
+        assert!(offered(Some(0.), &[]), "0% asleep is a reading");
     }
 
     #[test]
