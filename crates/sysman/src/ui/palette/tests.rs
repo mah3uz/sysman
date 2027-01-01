@@ -398,8 +398,21 @@ fn a_process_is_paused_or_given_less_from_the_palette(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_search_is_run_and_copied_from_the_palette(cx: &mut TestAppContext) {
-    use crate::ui::actions::{ChooseFindFolder, OpenFound, StopFind};
+    use crate::ui::actions::{ChooseFindFolder, OpenFound, RunFind, StopFind};
     use crate::ui::context::Subject;
+
+    fn until_offered(action: &dyn gpui::Action, key: Option<&str>, cx: &mut VisualTestContext) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            key.into_iter().for_each(|key| cx.simulate_keystrokes(key));
+            settle(cx);
+            if cx.update(|window, cx| window.is_action_available(action, cx)) {
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "{} is never offered", action.name());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("apple.txt"), "").unwrap();
@@ -414,18 +427,11 @@ fn a_search_is_run_and_copied_from_the_palette(cx: &mut TestAppContext) {
     take("copy the search", cx);
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
     assert!(copied.contains("apple"), "{copied}");
+    // what was typed is searched for by itself, and only after that can it be asked for again
+    until_offered(&RunFind, None, cx);
     take("find files now", cx);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     // Home selects the first hit once there is one
-    loop {
-        cx.simulate_keystrokes("home");
-        settle(cx);
-        if cx.update(|window, cx| window.is_action_available(&OpenFound, cx)) {
-            break;
-        }
-        assert!(std::time::Instant::now() < end, "the search found nothing");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    until_offered(&OpenFound, Some("home"), cx);
     // these two would start a program or a file chooser, and a finished search cannot be stopped
     cx.update(|window, cx| {
         assert!(window.is_action_available(&ChooseFindFolder, cx));
