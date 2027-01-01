@@ -62,7 +62,7 @@ pub fn changed(r: &Recorded) -> Option<String> {
     (n > 0).then(|| format!("{n} {packages} changed before this start: {}", names(seen.into_iter())))
 }
 
-pub fn trend(read: Option<&Result<Vec<Recorded>, String>>) -> String {
+pub fn trend(read: Option<&Result<Vec<Recorded>, String>>, unread: Option<&str>) -> String {
     let boots = match read {
         None => return "Reading earlier starts from the system's log…".into(),
         Some(Err(e)) => return e.clone(),
@@ -75,11 +75,15 @@ pub fn trend(read: Option<&Result<Vec<Recorded>, String>>) -> String {
             .into(),
         all => {
             let after = all.iter().filter(|r| !r.changes.is_empty()).count();
-            let packages = match after {
-                0 => "no package change was recorded between them".into(),
-                n => format!("packages changed before {n} of them"),
-            };
-            format!("{} recorded starts, {packages}.", all.len())
+            let starts = format!("{} recorded starts", all.len());
+            match (after, unread) {
+                (0, Some(why)) => format!("{starts}. {why}"),
+                (0, None) => format!("{starts}, no package change was recorded between them."),
+                (n, why) => {
+                    let why = why.map(|w| format!(" {w}")).unwrap_or_default();
+                    format!("{starts}, packages changed before {n} of them.{why}")
+                }
+            }
         }
     }
 }

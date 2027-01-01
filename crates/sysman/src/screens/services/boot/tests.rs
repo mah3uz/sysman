@@ -178,13 +178,15 @@ fn a_start_the_log_does_not_hold_is_not_compared() {
 
 #[test]
 fn the_trend_says_why_it_is_empty() {
-    assert!(trend(None).contains("Reading"));
-    assert_eq!(trend(Some(&Err("Not allowed.".into()))), "Not allowed.");
-    assert!(trend(Some(&Ok(vec![recorded(1, 14, 4)]))).contains("nothing to compare"));
+    assert!(trend(None, None).contains("Reading"));
+    assert_eq!(trend(Some(&Err("Not allowed.".into())), None), "Not allowed.");
+    assert!(trend(Some(&Ok(vec![recorded(1, 14, 4)])), None).contains("nothing to compare"));
     let mut two = vec![recorded(1, 14, 4), recorded(2, 14, 4)];
-    assert!(trend(Some(&Ok(two.clone()))).contains("no package change"));
+    assert!(trend(Some(&Ok(two.clone())), None).contains("no package change"));
+    let closed = trend(Some(&Ok(two.clone())), Some("Closed."));
+    assert!(closed.ends_with("starts. Closed."), "{closed}");
     two[1].changes = ["a", "a", "b", "c", "d\u{1b}[31m"].map(change).into();
-    assert!(trend(Some(&Ok(two.clone()))).contains("before 1 of them"));
+    assert!(trend(Some(&Ok(two.clone())), None).contains("before 1 of them"));
     let said = changed(&two[1]).unwrap();
     assert!(
         said.starts_with("4 packages") && said.ends_with("a, b, c and 1 more"),

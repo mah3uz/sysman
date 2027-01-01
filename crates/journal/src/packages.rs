@@ -5,7 +5,7 @@ mod version;
 mod zypp;
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 use anyhow::Result;
@@ -349,6 +349,11 @@ pub fn read_history_under(root: &Path, since_us: u64, tz: &TimeZone) -> Vec<Tran
     all
 }
 
+/// Whether zypper's history under `root` is closed to this user, which reading it leaves unsaid.
+pub fn zypp_denied(root: &Path) -> bool {
+    fs::File::open(root.join("var/log/zypp/history")).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
+
 /// The text logs under `log_dir`, with dpkg, apt and zypper times read in `tz`.
 pub fn read_history_in(log_dir: &Path, since_us: u64, tz: &TimeZone) -> Vec<Transaction> {
     let mut all = Vec::new();
@@ -624,6 +629,23 @@ Install: cut:amd64 (1.0), tail:amd6";
         fs::write(dir.path().join("pacman.log"), PACMAN).unwrap();
         let txs = read_history_in(dir.path(), 0, &tz(0));
         assert_eq!(txs.len(), 3);
+    }
+
+    #[test]
+    fn a_zypper_history_closed_to_this_user_is_told_from_one_that_is_not_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!zypp_denied(dir.path()));
+        let zypp = dir.path().join("var/log/zypp");
+        fs::create_dir_all(&zypp).unwrap();
+        fs::write(zypp.join("history"), "").unwrap();
+        assert!(!zypp_denied(dir.path()));
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+        // root may open it all the same
+        let closed = fs::read_dir(&zypp).is_err();
+        let denied = zypp_denied(dir.path());
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(denied, closed);
     }
 
     #[test]

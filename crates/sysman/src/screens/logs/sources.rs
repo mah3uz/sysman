@@ -46,9 +46,7 @@ impl Logs {
                 (Category::Crashes, s) if !s.crash_reports && n == 0 => {
                     Some("Crash reports need systemd-coredump".into())
                 }
-                (Category::Packages, s) if n == 0 => s
-                    .unread_packages
-                    .map(|m| format!("Package history from {m} isn't read yet")),
+                (Category::Packages, s) if n == 0 => s.unread_packages.map(Into::into),
                 _ => None,
             }
         };

@@ -131,6 +131,7 @@ pub struct Boot {
     boot: Option<ReadBoot>,
     trend: Option<ReadTrend>,
     unfinished: Vec<Unfinished>,
+    closed: Option<&'static str>,
     whole: bool,
     /// Unset until it is opened or closed by hand: the height of the window decides.
     trend_open: Option<bool>,
@@ -171,6 +172,7 @@ impl Boot {
             boot: None,
             trend: None,
             unfinished: Vec::new(),
+            closed: None,
             whole: kept.whole,
             trend_open: kept.trend_open,
             this_boot: current_boot_id(),
@@ -204,12 +206,12 @@ impl Boot {
         let trend = cx.background_executor().spawn(async {
             let trend = read_trend();
             let unfinished = read_unfinished(&trend);
-            (trend, unfinished)
+            (trend, unfinished, crate::data::logs::zypper_closed())
         });
         cx.spawn(async move |this, cx| {
-            let (trend, unfinished) = trend.await;
+            let (trend, unfinished, closed) = trend.await;
             this.update(cx, |this, cx| {
-                (this.trend, this.unfinished) = (Some(trend), unfinished);
+                (this.trend, this.unfinished, this.closed) = (Some(trend), unfinished, closed);
                 cx.notify();
             })
             .ok();
@@ -424,7 +426,7 @@ impl Boot {
         let compare = self.compare_button(cx);
         let unfinished = self.unfinished_button(cx);
         let chart = (open && boots.len() > 1).then(|| self.starts(boots, room, cx));
-        let said = trend(self.trend.as_ref());
+        let said = trend(self.trend.as_ref(), self.closed);
         hairline_top(
             div()
                 .flex_shrink_0()

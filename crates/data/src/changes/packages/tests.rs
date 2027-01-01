@@ -426,17 +426,20 @@ pub(crate) fn dnf5(root: &Path) {
                  (5, 'Remove'), (6, 'Replaced'), (7, 'Reason Change');
              CREATE TABLE trans_item_state (id INTEGER PRIMARY KEY, name TEXT);
              INSERT INTO trans_item_state VALUES (1, 'Started'), (2, 'Ok'), (3, 'Error');
+             CREATE TABLE trans_state (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO trans_state VALUES (1, 'Started'), (2, 'Ok'), (3, 'Error');
              CREATE TABLE pkg_name (id INTEGER PRIMARY KEY, name TEXT);
-             INSERT INTO pkg_name VALUES (1, 'pipewire'), (2, 'user-pick'), (3, 'gone'), (4, 'interrupted');
+             INSERT INTO pkg_name VALUES (1, 'pipewire'), (2, 'user-pick'), (3, 'gone'), (4, 'failed-item'),
+                 (5, 'failed-run');
              CREATE TABLE arch (id INTEGER PRIMARY KEY, name TEXT);
              INSERT INTO arch VALUES (1, 'x86_64'), (2, 'noarch');
              CREATE TABLE rpm (item_id INTEGER, name_id INTEGER, epoch INTEGER, version TEXT, release TEXT,
                  arch_id INTEGER);
-             INSERT INTO trans VALUES (1, 100, 101, 2), (2, {t}, {t} + 5, 2);
+             INSERT INTO trans VALUES (1, 100, 101, 2), (2, {t}, {t} + 5, 2), (3, {t} + 100, {t} + 105, 3);
              INSERT INTO rpm VALUES (1, 1, 0, '1.4', '1', 2), (2, 1, 0, '1.2', '1', 1), (3, 2, 0, '1', '1', 1),
-                 (4, 3, 0, '1', '1', 1), (5, 4, 0, '1', '1', 1);
-             INSERT INTO trans_item (trans_id, item_id, action_id, state_id) VALUES (2, 1, 6, 2), (2, 2, 3, 2),
-                 (2, 3, 7, 2), (2, 4, 5, 2), (2, 5, 1, 1);"
+                 (4, 3, 0, '1', '1', 1), (5, 4, 0, '1', '1', 1), (6, 5, 0, '1', '1', 1);
+             INSERT INTO trans_item (trans_id, item_id, action_id, state_id) VALUES (2, 1, 6, 1), (2, 2, 3, 1),
+                 (2, 3, 7, 1), (2, 4, 5, 1), (2, 5, 1, 3), (3, 6, 1, 1);"
         ))
         .unwrap();
 }
@@ -453,7 +456,7 @@ fn dnf5_history_is_read_from_its_own_tables() {
             (Removed, "gone", Some("1-1"), None),
             (Downgraded, "pipewire", Some("1.4-1"), Some("1.2-1")),
         ],
-        "marking a package as wanted, or one that was never finished, is no change"
+        "marking a package as wanted, or one that failed, is no change"
     );
     assert_eq!(unread, Vec::<String>::new());
 }
