@@ -33,7 +33,7 @@ use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::segmented::segmented;
-use crate::ui::widgets::text::{caption, facts, proportion};
+use crate::ui::widgets::text::{caption, facts, key_value, proportion};
 
 const BUCKETS: u32 = 120;
 /// Stored history is re-read this often; the live rings cover the newest 30 minutes in between.
@@ -203,6 +203,18 @@ fn default_device(devices: &BTreeMap<String, Device>) -> Option<String> {
 }
 
 /// Throttle reasons worth showing: `gpu_idle` only says the clocks dropped because there is no work.
+fn power_meaning(state: Option<&str>, pstate: Option<&str>) -> SharedString {
+    let state = state.map(|s| {
+        let is = match s {
+            "D0" => "the card is awake",
+            _ => "the card is in a power saving state",
+        };
+        format!("{s}: {is}")
+    });
+    let pstate = pstate.map(|p| format!("{p}: performance state, 0 is the fastest"));
+    state.into_iter().chain(pstate).collect::<Vec<_>>().join(". ").into()
+}
+
 fn throttle_labels(reasons: Option<&[String]>) -> Vec<String> {
     reasons
         .unwrap_or_default()
@@ -1001,11 +1013,17 @@ impl Gpu {
                     ),
                     ("Power limit", limit, t.text),
                     ("Fan", fan, t.text),
-                    ("Power state", state, t.text),
-                    ("Backend error", error.cloned(), t.orange),
                 ],
                 cx,
             ))
+            .children(state.map(|state| {
+                let words = power_meaning(d.power_state.as_deref(), d.pstate.as_deref());
+                div()
+                    .id("gpu-power-state")
+                    .child(key_value("Power state", state, t.text, cx))
+                    .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+            }))
+            .children(error.map(|e| key_value("Backend error", e.clone(), t.orange, cx)))
             .when(self.residency.pci == pci && !self.residency.counts.is_empty(), |p| {
                 p.child(caption_label("Clock states", cx))
                     .child(
@@ -1434,5 +1452,17 @@ mod tests {
         assert_eq!(pcie(Some(4), Some(16)).as_deref(), Some("Gen 4 x16"));
         assert_eq!(pcie(None, Some(8)).as_deref(), Some("x8"));
         assert_eq!(pcie(None, None), None);
+    }
+
+    #[test]
+    fn a_power_state_is_called_awake_only_when_it_is() {
+        assert_eq!(
+            power_meaning(Some("D0"), Some("P5")).as_ref(),
+            "D0: the card is awake. P5: performance state, 0 is the fastest"
+        );
+        assert_eq!(
+            power_meaning(Some("D3hot"), None).as_ref(),
+            "D3hot: the card is in a power saving state"
+        );
     }
 }

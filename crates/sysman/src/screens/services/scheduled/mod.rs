@@ -26,6 +26,7 @@ use self::list::{Col, Counts, Filter, Key, Kind, ScheduleRows, Status, rows};
 use super::frame::{Frame, Framed};
 use super::list::Owner;
 use super::{Action, LANE_LABELS, short};
+use crate::charts::format::plural;
 use crate::charts::trend::clock;
 use crate::data::cron::{self, Starts};
 #[cfg(not(test))]
@@ -526,9 +527,9 @@ impl Scheduled {
                         }))),
                 )
                 .child(timeline::ticks(ticks, cx).ml(rem_px(labels)).mt(rem_px(2.)))
+                .child(self.legend(now.is_some(), cx).mt(rem_px(4.)))
                 .when(room >= NARROW, |d| {
-                    d.child(self.legend(now.is_some(), cx).mt(rem_px(4.)))
-                        .children(self.not_shown().map(|text| caption_said(text, cx).mt(rem_px(2.))))
+                    d.children(self.not_shown().map(|text| caption_said(text, cx).mt(rem_px(2.))))
                 })
         });
         hairline_bottom(
@@ -633,9 +634,15 @@ impl Scheduled {
                 d.cursor_pointer().hover(|d| d.bg(t.card))
             })
             .child(
-                lane_label(icon, lane.name.clone(), lane.runs.to_string(), t)
-                    .w(rem_px(labels))
-                    .flex_shrink_0(),
+                lane_label(
+                    icon,
+                    lane.name.clone(),
+                    lane.runs.to_string(),
+                    Some(plural(lane.runs, "run", "runs")),
+                    t,
+                )
+                .w(rem_px(labels))
+                .flex_shrink_0(),
             )
             .child(
                 div()

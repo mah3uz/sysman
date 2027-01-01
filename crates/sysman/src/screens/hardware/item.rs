@@ -624,7 +624,7 @@ impl Hardware {
             ));
         }
         if let Some(gov) = &meta.governor {
-            chips.push(status_chip(t, gov.clone(), t.text_secondary));
+            chips.push(status_chip(t, format!("Policy {gov}"), t.text_secondary));
         }
 
         let mut body = Vec::new();
@@ -984,7 +984,7 @@ impl Hardware {
             .max(crit.unwrap_or(0.) * 1.02);
         let temp = Spec::new(Unit::Celsius, temp_lines)
             .y(YScale::Fixed(0., temp_axis_top(peak)))
-            .rule(crit, "crit", t.red);
+            .rule(crit, "Critical", t.red);
         let clocks = Spec::new(
             Unit::Count,
             vec![
@@ -1231,7 +1231,7 @@ impl Hardware {
         }
         if let Some(state) = sample.and_then(|s| s.storage.as_ref()?.devices.get(name)?.state.clone()) {
             let colour = if state == "live" { t.green } else { t.orange };
-            chips.push(status_chip(t, state, colour));
+            chips.push(status_chip(t, crate::screens::disk::controller(&state), colour));
         }
         if let Some(s) = smart {
             chips.push(status_chip(
@@ -1293,7 +1293,7 @@ impl Hardware {
         let temp = Spec::new(Unit::Celsius, temp_lines)
             .y(YScale::Fixed(0., temp_axis_top(peak)))
             .rule(max, "max", t.orange)
-            .rule(crit, "crit", t.red);
+            .rule(crit, "Critical", t.red);
         body.extend(
             [
                 self.chart_pane(IconName::ArrowDown, "Throughput", "drive-tput", tput, cx),
@@ -1729,7 +1729,7 @@ impl Hardware {
                 .max(crit.unwrap_or(0.) * 1.02);
             let spec = Spec::new(Unit::Celsius, lines)
                 .y(YScale::Fixed(0., temp_axis_top(peak)))
-                .rule(crit, "crit", t.red);
+                .rule(crit, "Critical", t.red);
             body.extend(
                 self.chart_pane(IconName::Thermometer, "Card temperature", "net-temp", spec, cx)
                     .map(IntoElement::into_any_element),
@@ -1874,7 +1874,7 @@ impl Hardware {
             let spec = Spec::new(Unit::Celsius, lines)
                 .y(YScale::Fixed(0., temp_axis_top(peak)))
                 .rule(max, "max", t.orange)
-                .rule(crit, "crit", t.red);
+                .rule(crit, "Critical", t.red);
             if let Some(p) = self.chart_pane(IconName::Thermometer, "Module temperatures", "mem-dimm", spec, cx) {
                 let links = div()
                     .flex()
@@ -2015,7 +2015,7 @@ impl Hardware {
                 } else if r.kind == "in" {
                     spec = spec.y(YScale::Fit(0.05));
                 }
-                spec = spec.rule(r.max, "max", t.orange).rule(r.crit, "crit", t.red);
+                spec = spec.rule(r.max, "max", t.orange).rule(r.crit, "Critical", t.red);
                 div()
                     .flex()
                     .flex_col()
