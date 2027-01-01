@@ -873,6 +873,8 @@ impl Search {
             state: Mutex::new(ScanState::Running),
         });
         let worker = search.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let ready = fake::is_ready(&scan);
         let spawned = thread::Builder::new().name("logs-search".into()).spawn(move || {
             let result = worker.run(&scan, &spec);
             let state = match result {
@@ -881,6 +883,12 @@ impl Search {
             };
             *worker.state.lock().unwrap() = state;
         });
+        #[cfg(any(test, feature = "test-support"))]
+        if let Ok(worker) = spawned.as_ref()
+            && ready
+        {
+            fake::wait_for(&search, worker);
+        }
         if let Err(e) = spawned {
             *search.state.lock().unwrap() = ScanState::Failed(e.to_string());
         }
@@ -1255,6 +1263,18 @@ pub mod fake {
             finish(scan);
         }
         true
+    }
+
+    /// Whether a search over it can end: made up, and read to its end from files alone.
+    pub(super) fn is_ready(scan: &Scan) -> bool {
+        installed() && !scan.scope.files.journal && !scan.state().is_running()
+    }
+
+    /// The clock of a test does not wait for other threads, so the answer is there before it goes on.
+    pub(super) fn wait_for(search: &Search, worker: &thread::JoinHandle<()>) {
+        while search.state().is_running() && !worker.is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub fn add(scan: &Scan, entries: &[Entry]) {

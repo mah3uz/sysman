@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+#[cfg(not(any(test, feature = "test-support")))]
+use std::sync::OnceLock;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -132,9 +134,19 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The process-wide preferences, loaded on first use.
+#[cfg(not(any(test, feature = "test-support")))]
 pub fn prefs() -> &'static Mutex<Prefs> {
     static PREFS: OnceLock<Mutex<Prefs>> = OnceLock::new();
     PREFS.get_or_init(|| Mutex::new(Prefs::load(default_path())))
+}
+
+/// Tests that run beside each other must not choose for one another, so each thread has its own.
+#[cfg(any(test, feature = "test-support"))]
+pub fn prefs() -> &'static Mutex<Prefs> {
+    thread_local! {
+        static PREFS: &'static Mutex<Prefs> = Box::leak(Box::new(Mutex::new(Prefs::load(default_path()))));
+    }
+    PREFS.with(|prefs| *prefs)
 }
 
 #[cfg(test)]
@@ -147,6 +159,20 @@ mod tests {
     struct Sidebar {
         width: f32,
         collapsed: bool,
+    }
+
+    #[test]
+    fn a_choice_of_one_test_is_none_of_another() {
+        const KEY: &str = "of.another.test";
+        let other = std::thread::spawn(|| prefs().lock().unwrap().set(KEY, &false));
+        other.join().unwrap();
+        assert_eq!(prefs().lock().unwrap().get::<bool>(KEY), None);
+        prefs().lock().unwrap().set(KEY, &true);
+        assert_eq!(
+            prefs().lock().unwrap().get(KEY),
+            Some(true),
+            "it holds in the same test"
+        );
     }
 
     #[test]

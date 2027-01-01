@@ -255,8 +255,7 @@ fn a_file_with_keys_is_read_only_after_a_yes() {
 fn no_card_is_made_of_a_question_that_was_withdrawn() {
     let call = json!({ "kind": "execute", "times": 30, "rawInput": { "command": "touch {n}" } });
     let mut scene = Scene::new("asks and withdraws", &call.to_string());
-    scene.until(|a| a.state == State::Working);
-    scene.until(|a| a.state == State::Idle);
+    scene.until(idle);
     for _ in 0..50 {
         scene.assist.poll();
         thread::sleep(Duration::from_millis(5));

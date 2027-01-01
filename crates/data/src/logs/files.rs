@@ -513,6 +513,20 @@ mod tests {
         search.hits().iter().map(line).collect()
     }
 
+    // A screen under test lets no real time pass, so a search still at work looks like one that found nothing.
+    #[test]
+    fn a_search_beside_made_up_entries_has_ended_once_it_is_asked_for() {
+        crate::logs::fake::install(vec![]);
+        let dir = Dir::new();
+        let path = dir.file("shop.log", "ERROR disk full\nINFO disk checked\n");
+        let scan = Scan::start(Scope::since(now_us() - 3_600_000_000).with_files(asked(&[&path])));
+        let spec = Query::parse("full", 0, &jiff::tz::TimeZone::UTC).search().unwrap();
+        let search = Search::start(scan, spec);
+        assert!(!search.state().is_running());
+        assert_eq!(search.hits().len(), 1);
+        search.cancel();
+    }
+
     #[test]
     fn a_file_alone_is_scanned_searched_and_followed_through_a_rotation() {
         let dir = Dir::new();
