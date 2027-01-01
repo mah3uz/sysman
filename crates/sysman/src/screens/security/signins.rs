@@ -16,7 +16,7 @@ use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::mark::ToneColour as _;
-use crate::ui::widgets::mark::{Tone, dot};
+use crate::ui::widgets::mark::{Tone, dot_said};
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::rows::{ROW, cell, row};
 use crate::ui::widgets::sidebar_list::more;
@@ -200,14 +200,9 @@ impl Security {
             Tone::Good
         };
         row(format!("session-{}", s.id), selected, cx)
-            .aria_label(format!(
-                "{}, session {}{}",
-                s.user,
-                s.id,
-                if s.locked { ", locked" } else { "" }
-            ))
+            .aria_label(format!("{}, session {}, {}", s.user, s.id, idle(s)))
             .flex_shrink_0()
-            .child(dot(used.colour(t), 6.))
+            .child(dot_said(used.colour(t), idle(s)))
             .child(
                 cell(s.user.clone(), 8.25 * BODY, cx)
                     .truncate()

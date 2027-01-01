@@ -53,7 +53,7 @@ use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{action, actions};
 use crate::ui::widgets::layout;
-use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::legend::legend_of;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
@@ -951,7 +951,7 @@ impl Disk {
                     .fill()
                     .height(px(CHART_HEIGHT)),
             )
-            .child(legend(self.width_s, cx))
+            .child(legend_of(&[(t.orange, "Write"), (t.blue, "Read")], self.width_s, cx))
             .child(caption(THROUGHPUT_CAPTION, cx))
     }
 
@@ -1060,7 +1060,7 @@ impl Disk {
                 .y(YScale::Zero)
                 .height(px(SMALL_CHART_HEIGHT)),
         ))
-        .child(legend(self.width_s, cx))
+        .child(legend_of(&[(t.orange, "Write"), (t.blue, "Read")], self.width_s, cx))
         .child(caption(LATENCY_CAPTION, cx))
     }
 

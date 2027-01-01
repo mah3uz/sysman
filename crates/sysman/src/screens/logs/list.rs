@@ -19,7 +19,7 @@ use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::shell::paused;
 use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::mark::{Tone, count, row_mark};
+use crate::ui::widgets::mark::{Tone, count_said, row_mark_said, tipped};
 use crate::ui::widgets::rows::{ROW, cell, row, rows};
 use crate::ui::widgets::state::{State, reading, state};
 use crate::ui::widgets::text::mono;
@@ -214,14 +214,21 @@ impl Logs {
         let severity = match line.priority {
             0..=3 => ", error",
             4 => ", warning",
+            5 => ", notice",
             _ => "",
+        };
+        let marked = if line.marked { ", bookmarked" } else { "" };
+        let again = format!("The same message {} times in a row", v.count);
+        let repeated = match v.count {
+            0 | 1 => String::new(),
+            _ => format!(", {again}"),
         };
         let said = message.as_ref().map_or_else(String::new, |(m, _)| format!(": {m}"));
         row(("logs-row", ix), selected, cx)
-            .aria_label(format!("{time}, {}{severity}{said}", line.source))
+            .aria_label(format!("{time}, {}{severity}{said}{marked}{repeated}", line.source))
             .when(cursor && !selected, |d| d.bg(t.card_hover))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click_row(entry, e.modifiers(), cx)))
-            .child(row_mark(priority_tone(line.priority), t))
+            .child(row_mark_said("logs-level", priority_tone(line.priority), t))
             .child(cell(time, if dated { DATED_TIME_WIDTH } else { TIME_WIDTH }, cx))
             .children(gap.map(|gap| cell(gap, GAP_WIDTH, cx).text_right().whitespace_nowrap()))
             .child(cell(line.source, SOURCE_WIDTH, cx).truncate())
@@ -241,11 +248,12 @@ impl Logs {
                 None => div().flex_1().min_w_0(),
             })
             .when(line.marked, |d| {
-                d.child(Icon::new(IconName::Bookmark).xsmall().text_color(t.ink(t.blue)))
+                let icon = Icon::new(IconName::Bookmark).xsmall().text_color(t.ink(t.blue));
+                d.child(tipped(div().flex_shrink_0().child(icon), "Bookmarked"))
             })
             .when(v.count > 1, |d| {
                 d.child(
-                    count(format!("×{}", v.count), cx)
+                    count_said(format!("×{}", v.count), again, cx)
                         .px(rem_px(5.))
                         .font_weight(t.weight_medium),
                 )
@@ -324,4 +332,20 @@ pub(super) fn divider(text: String, bad: bool, cx: &App) -> Div {
         .when(bad, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))
         .child(div().min_w_0().truncate().child(text))
         .child(rule())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use crate::screens::logs::testing::{entries, open};
+    use crate::ui::widgets::met;
+
+    #[gpui::test]
+    fn a_rows_stripe_and_name_say_its_level(cx: &mut TestAppContext) {
+        let (_, cx) = open(entries(), cx);
+        let said: Vec<String> = met(cx).iter().filter_map(|e| e.label().map(str::to_owned)).collect();
+        assert!(said.iter().any(|l| l == "Warning"), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("kernel, warning")), "{said:?}");
+    }
 }

@@ -32,6 +32,7 @@ use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::fold::fold;
+use crate::ui::widgets::legend;
 use crate::ui::widgets::mark::status;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
@@ -542,7 +543,7 @@ impl Boot {
             .child(caption_said(notes.join(" "), cx))
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, bars: bool, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows(cx);
         match &self.boot {
             None => return reading("Reading what was started, and when…", cx).into_any_element(),
@@ -568,7 +569,36 @@ impl Boot {
                 })
                 .into_any_element();
         }
-        self.frame.table(cx)
+        if !bars {
+            return self.frame.table(cx);
+        }
+        let t = theme(cx);
+        let unfinished = rows.units.iter().any(|u| u.length_us.is_none());
+        let kinds = [
+            (t.blue, "The end waited for it"),
+            (t.text_secondary, "Ran beside"),
+            (t.teal, "Not finished"),
+        ];
+        let kinds = kinds.into_iter().take(2 + usize::from(unfinished));
+        let legend = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap_x(rem_px(16.))
+            .px(rem_px(14.))
+            .py(rem_px(4.))
+            .text_size(t.caption)
+            .text_color(t.text_secondary)
+            .children(kinds.map(|(colour, name)| legend::item(legend::square(colour), name)));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(legend)
+            .child(self.frame.table(cx))
+            .into_any_element()
     }
 }
 
@@ -785,10 +815,11 @@ impl Render for Boot {
             true => table::place(&cols, Col::When, f32::from(room), scale),
             false => (LABEL * scale, EDGE * scale),
         };
+        let cols_when = cols.contains(&Col::When);
         self.frame.fit(cols, room, window, cx);
         let height = f32::from(window.viewport_size().height) / scale;
         let strip = self.strip(standard, place, cx);
-        let body = self.body(cx);
+        let body = self.body(cols_when, cx);
         let trend = self
             .trend(self.trend_open.unwrap_or(height >= LOW), standard, cx)
             .into_any_element();

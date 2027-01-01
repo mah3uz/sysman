@@ -527,7 +527,7 @@ impl Scheduled {
                 )
                 .child(timeline::ticks(ticks, cx).ml(rem_px(labels)).mt(rem_px(2.)))
                 .when(room >= NARROW, |d| {
-                    d.child(self.legend(cx).mt(rem_px(4.)))
+                    d.child(self.legend(now.is_some(), cx).mt(rem_px(4.)))
                         .children(self.not_shown().map(|text| caption_said(text, cx).mt(rem_px(2.))))
                 })
         });
@@ -543,7 +543,7 @@ impl Scheduled {
         )
     }
 
-    fn legend(&self, cx: &App) -> gpui::Div {
+    fn legend(&self, now: bool, cx: &App) -> gpui::Div {
         let t = theme(cx);
         let drawn = |mark: Mark| self.strip.lanes.iter().flat_map(|l| &l.bars).any(|b| b.mark == mark);
         let marks = [
@@ -566,6 +566,7 @@ impl Scheduled {
                 marks
                     .map(|(m, word)| (mark_colour(m, t), word))
                     .chain(together)
+                    .chain(now.then_some((t.text_secondary, "Now")))
                     .map(|(colour, word)| status(colour, word)),
             )
     }

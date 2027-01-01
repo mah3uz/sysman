@@ -377,7 +377,9 @@ treemap, bubbles and energy flow are separate small elements.
 
 Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and
 `section` / `section_with` (no arrow, optional subtitle); `card`; `segmented`;
-`range_picker`; `legend`; `text` (`caption`, `footnote`, `key_value`, `facts`,
+`range_picker`; `legend` (`legend_of` also names the lines); `mark` (`count_said`,
+`badge_said`, `dot_said`, `row_mark_said`: a mark says what it means when pointed
+at); `meter` (`named_meter` and `names` for a line of named parts); `text` (`caption`, `footnote`, `key_value`, `facts`,
 `proportion`); `helper_hint` (lock glyph, one line, "Enable…" opens
 Settings at the helper's switch);
 `app_icon`; `sidebar`; `detail_sheet`.

@@ -29,7 +29,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{action, actions, section};
-use crate::ui::widgets::mark::{badge, row_mark};
+use crate::ui::widgets::mark::{badge, row_mark_said};
 use crate::ui::widgets::sheet::{room, titled};
 use crate::ui::widgets::state::{State, state};
 use crate::ui::widgets::text::{caption, footnote, mono};
@@ -577,7 +577,7 @@ impl Shelf {
             .flex_row()
             .items_center()
             .gap(rem_px(8.))
-            .child(row_mark(priority_tone(b.priority), t))
+            .child(row_mark_said("logs-mark-level", priority_tone(b.priority), t))
             .child(
                 caption(model::clock(b.t_us, "%b %-d %Y %H:%M:%S", &tz), cx)
                     .flex_shrink_0()

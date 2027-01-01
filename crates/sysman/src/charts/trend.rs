@@ -1003,6 +1003,40 @@ impl TrendChart {
         paint_tip(&rows, mark.x, plot, ink, window, cx);
     }
 
+    /// The hover box for the moment `at`, and where its dots go on the lines.
+    fn cursor_rows(&self, at: f64, time: String, built: &Built, ink: &Ink) -> (TipRows, Vec<(Point<Pixels>, Hsla)>) {
+        let plot = built.plot;
+        let x = self.x_of(&plot, at);
+        let mut dots = Vec::new();
+        let mut rows = vec![(None, SharedString::from(time), ink.secondary)];
+        let span = (built.hi - built.lo).max(f64::EPSILON);
+        let reach = self.gap_s.max(self.width_s) / 2. + 1.;
+        for line in &self.lines {
+            let near = line
+                .data
+                .iter()
+                .min_by(|a, b| (self.center(a) - at).abs().total_cmp(&(self.center(b) - at).abs()));
+            let value = match near.filter(|b| (self.center(b) - at).abs() <= reach) {
+                Some(b) => {
+                    let y = plot.bottom() - plot.size.height * ((b.avg - built.lo) / span).clamp(0., 1.) as f32;
+                    dots.push((point(self.x_of(&plot, self.center(b)), y), line.color));
+                    self.unit.format(b.avg)
+                }
+                None => "no data".into(),
+            };
+            let label = if line.label.is_empty() {
+                value
+            } else {
+                format!("{}  {value}", line.label)
+            };
+            rows.push((Some(line.color), label.into(), ink.text));
+        }
+        if built.sleeps.iter().any(|&(x0, x1)| (x0..=x1).contains(&x)) {
+            rows.push((None, "The computer was asleep".into(), ink.secondary));
+        }
+        (rows, dots)
+    }
+
     fn paint_cursor(&self, at: f64, built: &Built, ink: &Ink, tooltip: bool, window: &mut Window, cx: &mut App) {
         let plot = built.plot;
         let x = self.x_of(&plot, at);
@@ -1015,34 +1049,17 @@ impl TrendChart {
         } else {
             "%H:%M:%S"
         };
-        let mut rows = vec![(None, SharedString::from(clock(at, pattern)), ink.secondary)];
-        let span = (built.hi - built.lo).max(f64::EPSILON);
-        let reach = self.gap_s.max(self.width_s) / 2. + 1.;
-        for line in &self.lines {
-            let near = line
-                .data
-                .iter()
-                .min_by(|a, b| (self.center(a) - at).abs().total_cmp(&(self.center(b) - at).abs()));
-            let value = match near.filter(|b| (self.center(b) - at).abs() <= reach) {
-                Some(b) => {
-                    let y = plot.bottom() - plot.size.height * ((b.avg - built.lo) / span).clamp(0., 1.) as f32;
-                    window.paint_quad(dot(point(self.x_of(&plot, self.center(b)), y), px(3.), line.color));
-                    self.unit.format(b.avg)
-                }
-                None => "no data".into(),
-            };
-            let label = if line.label.is_empty() {
-                value
-            } else {
-                format!("{}  {value}", line.label)
-            };
-            rows.push((Some(line.color), label.into(), ink.text));
+        let (rows, dots) = self.cursor_rows(at, clock(at, pattern), built, ink);
+        for (at, color) in dots {
+            window.paint_quad(dot(at, px(3.), color));
         }
         if tooltip {
             paint_tip(&rows, x, plot, ink, window, cx);
         }
     }
 }
+
+type TipRows = Vec<(Option<Hsla>, SharedString, Hsla)>;
 
 /// A tooltip beside `x`: rows of text, each led by a coloured dot when it names a line or an event.
 fn paint_tip(
@@ -1200,6 +1217,30 @@ mod tests {
         let at = |f: f32| point(plot.left() + plot.size.width * f, plot.center().y);
         cx.simulate_mouse_down(at(a), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(at(b), MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn the_hover_box_says_that_the_computer_slept(cx: &mut TestAppContext) {
+        alone(cx);
+        let at = |t: f64, kind| Event {
+            t: t as i64,
+            kind,
+            summary: "".into(),
+            alert: Default::default(),
+            behind: Default::default(),
+            port: Default::default(),
+        };
+        let events = [at(1200., Kind::Suspend), at(1600., Kind::Resume)];
+        let chart = TrendChart::new(ChartState::new(), 0, (1000., 2000.), 10., 25.).events(Rc::from(events));
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(100.)));
+        let built = chart.build(bounds, px(16.));
+        let ink = cx.update(|cx| Ink::new(theme(cx)));
+        let says = |t| {
+            let (rows, _) = chart.cursor_rows(t, "now".into(), &built, &ink);
+            rows.iter().any(|(_, text, _)| text == "The computer was asleep")
+        };
+        assert!(says(1400.));
+        assert!(!says(1100.) && !says(1800.));
     }
 
     #[test]

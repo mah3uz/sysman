@@ -8,7 +8,7 @@ use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::hairline_top;
-use crate::ui::widgets::mark::{Tone, dot, row_mark};
+use crate::ui::widgets::mark::{Tone, dot, row_mark_said};
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::rows::cell;
 use crate::ui::widgets::text::{body_said, footnote_said, mono, said};
@@ -91,6 +91,8 @@ pub fn log_line(
     cx: &App,
 ) -> Div {
     let t = theme(cx);
+    let (at, from, text) = (at.into(), from.into(), text.into());
+    let mark = SharedString::from(format!("log-line/{at}/{from}/{text}"));
     div()
         .flex()
         .flex_row()
@@ -98,7 +100,7 @@ pub fn log_line(
         .gap(rem_px(10.))
         .text_size(t.caption)
         .font_features(t.numbers.clone())
-        .child(row_mark(tone, t))
+        .child(row_mark_said(mark, tone, t))
         .child(cell(at, 4.75 * BODY, cx))
         .child(cell(from, 7. * BODY, cx).truncate())
         .child(mono(text, cx).flex_1().min_w_0().truncate())
