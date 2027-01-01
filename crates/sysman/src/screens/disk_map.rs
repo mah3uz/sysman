@@ -972,11 +972,19 @@ mod tests {
         assert_eq!(node_at(&scanned, Path::new("/elsewhere")), None);
     }
 
+    /// Every test finds the scan of the same root, so one at a time.
+    fn keep(scanned: Tree) -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        diskmap::store(Arc::new(scanned));
+        turn
+    }
+
     #[gpui::test]
     fn the_details_lie_over_the_list_where_there_is_no_room_beside_it(cx: &mut gpui::TestAppContext) {
         let mut scanned = tree(&[("home", 0, Kind::Folder), ("home/a", 5, Kind::Document)]);
         scanned.nodes[0].name = std::ffi::OsStr::new(DEFAULT_ROOT).into();
-        diskmap::store(Arc::new(scanned));
+        let _kept = keep(scanned);
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::ui::theme::install(Default::default(), Default::default(), cx);
@@ -1012,7 +1020,7 @@ mod tests {
             ("home/b", 5, Kind::Document),
         ]);
         scanned.nodes[0].name = std::ffi::OsStr::new(DEFAULT_ROOT).into();
-        diskmap::store(Arc::new(scanned));
+        let _kept = keep(scanned);
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::ui::theme::install(Default::default(), Default::default(), cx);
