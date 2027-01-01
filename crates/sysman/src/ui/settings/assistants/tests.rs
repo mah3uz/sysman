@@ -228,6 +228,7 @@ fn the_model_that_is_chosen_is_the_one_looked_for_from_then_on(cx: &mut TestAppC
         "{now}"
     );
     assert!(fake.is_quiet(cx), "the servers are asked all the time");
+    assert_eq!(nameless(&met(cx)), Vec::<String>::new());
 }
 
 #[gpui::test]

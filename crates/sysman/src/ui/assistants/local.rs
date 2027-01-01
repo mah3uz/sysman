@@ -42,7 +42,8 @@ fn why(why: Why) -> &'static str {
 }
 
 fn line(model: &Model) -> String {
-    let size = model.bytes.map(|n| bytes(n as f64));
+    let here = model.usable != Err(Why::Cloud);
+    let size = model.bytes.filter(|_| here).map(|n| bytes(n as f64));
     let why = model.usable.err().map(|reason| why(reason).to_owned());
     let parts = [Some(short(&model.name)), size, why];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
@@ -85,7 +86,6 @@ pub fn menu(local: &Local, all: &Entity<Assistants>, menu: PopupMenu) -> PopupMe
     menu
 }
 
-/// What to know about a model that can be used.
 pub fn said(local: &Local) -> Option<(Tone, SharedString)> {
     let model = local.model()?;
     model.usable.ok()?;

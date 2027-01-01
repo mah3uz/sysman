@@ -92,6 +92,16 @@ fn only_a_model_on_this_computer_is_ever_proposed_or_used() {
 }
 
 #[test]
+fn where_more_context_would_help_nobody_is_told_to_download_another_model() {
+    let starved = Why::SmallContext(Kind::Ollama, 4096);
+    let mut models = vec![model("blind", 8), model("large", 6), model("small", 2)];
+    for (model, why) in models.iter_mut().zip([Why::NoTools, starved, starved]) {
+        model.usable = Err(why);
+    }
+    assert_eq!(lack(vec![server(HERE, models)], None), Lack::NoModel(Some(starved)));
+}
+
+#[test]
 fn what_was_chosen_is_never_replaced_by_another_one() {
     let servers = || vec![server(HERE, vec![model("large", 8), model("small", 2)])];
     let small = chosen(HERE, "small");

@@ -18,6 +18,10 @@
 - **Settings, Assistants** lists the assistants on this computer. **Connect** shows the one command that connects one, and
   sysman notices by itself when it is done. It installs nothing. `sysmanctl assistants` shows the same in a terminal, and
   `first NAME` chooses the one that Ask uses first.
+- **Antigravity in Ask,** beside Claude, Codex, Gemini, OpenCode and goose. Some of its versions have changed files without
+  asking first, and you are told so before you send.
+- **A model on this computer in Ask:** your questions stay here. It needs OpenCode, and a model in Ollama, LM Studio or
+  llama.cpp, which you choose in Settings, Assistants. A model that can't be used says why.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   It says who wrote each text, and closing a case again keeps how it ended before.

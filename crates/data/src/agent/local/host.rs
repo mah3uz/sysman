@@ -35,7 +35,7 @@ pub enum Lack {
     /// OpenCode is not here.
     Host,
     NoServer,
-    /// None that can be used. Why not, where there is only one.
+    /// None that can be used. Why not, where there is only one or more context would help.
     NoModel(Option<Why>),
     /// The chosen model is not there, or its server does not run.
     Gone,
@@ -132,8 +132,12 @@ fn usable<'a>(servers: &'a [Server], chosen: Option<&Chosen>) -> Result<(&'a Ser
     }
     let Some(chosen) = chosen else {
         let mut all = servers.iter().flat_map(|server| &server.models);
+        let mut reasons = all.clone().filter_map(|model| model.usable.err());
+        let starved = reasons.find(|why| matches!(why, Why::SmallContext(..)));
         let only = all.next().filter(|_| all.next().is_none());
-        return Err(Lack::NoModel(only.and_then(|model| model.usable.err())));
+        return Err(Lack::NoModel(
+            starved.or_else(|| only.and_then(|model| model.usable.err())),
+        ));
     };
     let found = chosen.among(servers).ok_or(Lack::Gone)?;
     found.1.usable.map_err(Lack::Unusable)?;

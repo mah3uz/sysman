@@ -1672,6 +1672,13 @@ what the assistant does, it does with all the rights of the user.
   found, not as hosted. Programs that another user could replace are passed
   over, and none is run just to be listed. The user's own allow rules count, as
   do those that "Always allow" adds.
+- **The local model** (`local.rs`, `local/host.rs`) is the user's own OpenCode,
+  started with settings that leave it one model: the chosen one of Ollama, LM
+  Studio or llama.cpp on this computer. Servers elsewhere and cloud models are
+  not offered, and the talk ends before the first message if another model could
+  answer. A chosen model that is gone stays chosen and is said to be gone. Ask
+  does not turn to another assistant then, as that one would send the question
+  away. While a new choice is looked at, nothing can be sent.
 - **Every question is about what was shown.** "Allow once" chooses the one option
   of the kind `allow_once`; with several, none is for just this step and all are
   offered as wider ways. A question is about a snapshot of its step: if the
@@ -1701,8 +1708,10 @@ a card.
 - **A secret gets a card** (`secret.rs`), also for reading, with the reason: SSH
   and GPG keys, `.env`, key rings, browser profiles, tokens and the like, named
   by a path or a word of a command, also through a link. Claude gets the same
-  list as rules that ask, on top of the user's settings. Codex and Gemini can
-  read such a file without a question, and "Before sending" says so.
+  list as rules that ask, on top of the user's settings. Codex, Gemini and
+  Antigravity can read such a file without a question, and "Before sending" says
+  so. It also warns that some versions of Antigravity have changed files without
+  asking.
 - **All else gets a card** (`card.rs`): a change, and anything that sysman can't
   tell. The card shows the whole command or change as it was given, with the
   assistant's own note; what can't be seen is spelled out. What can't be undone

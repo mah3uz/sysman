@@ -71,6 +71,10 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   while it is open sysman looks every two seconds for the file that the command
   makes. Then the row closes and says so. Names, commands and pages are in
   `data/agent/need.rs` only. `SYSMAN_DEV_ASSISTANTS` shows made-up ones.
+  The local model is a row of its own with a choice of the models that were
+  found (`ui/assistants/local.rs`). Those that can't be used stand there with
+  the reason. One that is gone is said, in Ask too, and never replaced, as
+  another could send away what was to stay on this computer.
 - Settings, Storage shows what the history takes and how far back it goes (one
   bar, one row for each kind), how long each kind is kept, and the size of the
   system's own log, which sysman only reads. Sizes come from the collector,

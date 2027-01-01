@@ -77,7 +77,6 @@ impl Fake {
         self.there.store(true, Ordering::Relaxed);
     }
 
-    /// The models of a server that runs here.
     pub fn serves(&self, servers: Vec<Server>) {
         *self.servers.lock().unwrap() = Some(servers);
     }

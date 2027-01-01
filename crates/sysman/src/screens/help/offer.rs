@@ -12,7 +12,7 @@ use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
 use crate::data::agent::local::NAME as LOCAL;
 use crate::data::assist::{Choice, none_found, report};
 use crate::data::logs::names::Names;
-use crate::ui::assistants::local::called;
+use crate::ui::assistants::local::{called, lacks};
 use crate::ui::assistants::one_of;
 use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
@@ -252,11 +252,11 @@ impl Help {
                 IconName::TriangleAlert,
                 Tone::Warning.colour(t),
                 p.title.clone(),
-                p.text.clone(),
+                lacks(&p.text),
                 cx,
             )
             .when(name == LOCAL, |d| {
-                let other = button("help-model", "Choose a model", cx)
+                let other = button("help-model", "Open Settings", cx)
                     .debug_selector(|| "help-model".into())
                     .on_click(|_, _, cx| settings::open_assistants(cx));
                 d.flex_wrap().child(other.my_auto())

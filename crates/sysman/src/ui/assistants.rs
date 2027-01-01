@@ -27,7 +27,6 @@ pub struct Ways {
     pub look: Arc<dyn Fn() -> Vec<Assistant> + Send + Sync>,
     /// Whether what connects one is there; it starts nothing.
     pub there: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    /// The model on this computer, with the one that the user chose.
     pub local: Arc<Finder>,
 }
 
@@ -121,7 +120,6 @@ impl Assistants {
         !local && self.all().is_some_and(none)
     }
 
-    /// `None` until it was looked for.
     pub fn local(&self) -> Option<&Local> {
         self.local.as_ref()
     }

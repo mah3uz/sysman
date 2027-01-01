@@ -33,7 +33,6 @@ pub(super) struct Page {
     all: Entity<Assistants>,
     looked: bool,
     connecting: Connecting,
-    /// Whether how to give Ollama more context is shown.
     context: bool,
     active: Option<Subscription>,
 }
@@ -278,7 +277,7 @@ impl Settings {
         let below = [
             Some(caption_said(model::STAYS, cx).into_any_element()),
             words,
-            way.map(IntoElement::into_any_element),
+            way.map(|way| div().flex().child(way).into_any_element()),
             models,
             warning,
             context,

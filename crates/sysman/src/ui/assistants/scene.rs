@@ -109,7 +109,7 @@ pub fn with(servers: Vec<Server>, chosen: Option<&Chosen>) -> Local {
     let found = all().find(|both| Some(of(*both)) == chosen);
     let hosting = match (found, &chosen) {
         _ if servers.is_empty() => Err(Lack::NoServer),
-        (None, None) => Err(Lack::NoModel(None)),
+        (None, None) => Err(Lack::NoModel(servers[0].models.iter().find_map(|m| m.usable.err()))),
         (None, Some(_)) => Err(Lack::Gone),
         (Some((_, model)), _) => model.usable.map(|()| Launch::nowhere()).map_err(Lack::Unusable),
     };
