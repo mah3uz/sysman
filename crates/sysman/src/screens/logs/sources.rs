@@ -189,7 +189,8 @@ impl Logs {
             BootEnd::Unknown => (None, t.text_secondary),
         };
         let own_only = self.own_only();
-        let tally = in_scope.then(|| tally(b, own_only)).flatten();
+        let dumps = self.status.is_none_or(|s| s.crash_reports);
+        let tally = in_scope.then(|| tally(b, own_only, dumps)).flatten();
         let target = if b.current {
             Span::ThisBoot
         } else {
@@ -276,7 +277,7 @@ impl Logs {
                             .when(abrupt, |d| d.font_weight(t.weight_medium))
                             .child(s)
                     }))
-                    .children(tally.map(|s| div().truncate().child(s))),
+                    .children(tally.map(|s| div().child(s))),
             )
             .test_support()
     }
@@ -391,7 +392,7 @@ impl Logs {
     }
 }
 
-fn tally(b: &BootSummary, own_only: bool) -> Option<String> {
+fn tally(b: &BootSummary, own_only: bool, crash_reports: bool) -> Option<String> {
     if matches!(b.end, BootEnd::Unknown) {
         return None;
     }
@@ -404,13 +405,17 @@ fn tally(b: &BootSummary, own_only: bool) -> Option<String> {
     .filter(|(n, _, _)| *n > 0)
     .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
     .collect();
-    Some(if parts.is_empty() && own_only {
-        "No problems found among your own entries".into()
-    } else if parts.is_empty() {
-        "No problems found".into()
-    } else {
-        parts.join(" · ")
-    })
+    if !parts.is_empty() {
+        return Some(parts.join(" · "));
+    }
+    let mut none = String::from("No problems found");
+    if own_only {
+        none.push_str(" among your own entries");
+    }
+    if !crash_reports {
+        none.push_str(". Crash reports need systemd-coredump");
+    }
+    Some(none)
 }
 
 fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElement + use<> {
@@ -439,4 +444,29 @@ fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElem
                 .font_features(t.numbers.clone())
                 .child(model::off_time(older, newer)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_without_crash_reports_does_not_claim_none_happened() {
+        let start = BootSummary {
+            id: "a".into(),
+            first_us: 0,
+            last_us: 1,
+            current: false,
+            end: BootEnd::Clean,
+            crashes: 0,
+            failed_units: 0,
+            oom_kills: 0,
+            note: None,
+        };
+        assert_eq!(tally(&start, false, true).unwrap(), "No problems found");
+        assert_eq!(
+            tally(&start, false, false).unwrap(),
+            "No problems found. Crash reports need systemd-coredump"
+        );
+    }
 }

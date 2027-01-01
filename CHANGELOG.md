@@ -36,6 +36,8 @@
 - **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
 - **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
+- **Boot Time:** a start that did not finish, such as one cut short by a power loss, can be compared with.
+- **Logs:** without `systemd-coredump`, a start's "No problems found" also says that crash reports need it.
 - **Logs:** an out-of-memory kill reported by `systemd-oomd` counts only when `systemd-oomd` logged it.
 - **Logs:** "Repeated failed sign-ins" counts only failures logged by a program that checks passwords; any program could
   fake it before. Failures at a lock screen that runs as you no longer count towards it.

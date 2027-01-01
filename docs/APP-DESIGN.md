@@ -1203,7 +1203,8 @@ opens and again on request (`data/boot.rs`).
   It is folded in a low window; "Compare with a usual start" stays. That takes
   the latest start whose total is within a fifth or 5 s of the usual, with the
   same kernel if there is one. With fewer than 3 to judge by it takes the start
-  before.
+  before. Starts that never finished have no column; "Compare with an unfinished
+  start" lists the latest 10.
 - *Comparison* (`compare.rs`, read by `data/boot/compare`): takes the place of the
   list until "Back to this start" or Esc. One sentence says what differs most.
   Under it are what else changed between the two (nearest to a slow unit or a

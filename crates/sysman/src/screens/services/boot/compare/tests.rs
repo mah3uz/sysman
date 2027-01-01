@@ -1,5 +1,6 @@
 use gpui::TestAppContext;
 
+use super::super::UNFINISHED;
 use super::super::tests::{machine, open, recorded};
 use super::*;
 use crate::data::boot::compare::made_up::case;
@@ -82,4 +83,16 @@ fn this_start_is_not_offered_to_be_compared_with_itself(cx: &mut TestAppContext)
             "the last one that finished is an earlier one"
         );
     });
+}
+
+#[gpui::test]
+fn a_start_that_did_not_finish_is_offered(cx: &mut TestAppContext) {
+    UNFINISHED.with_borrow_mut(|u| {
+        *u = vec![Unfinished {
+            id: "cut".into(),
+            began_us: 1_798_416_000_000_000,
+        }]
+    });
+    let (view, cx) = open(Ok(machine()), Ok(Vec::new()), Link::default(), cx);
+    view.update(cx, |v, cx| assert!(v.unfinished_button(cx).is_some()));
 }
