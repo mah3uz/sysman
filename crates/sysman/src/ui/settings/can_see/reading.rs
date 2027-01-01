@@ -24,7 +24,8 @@ pub fn read() -> Read {
     let groups = fs::read_to_string("/etc/group").unwrap_or_default();
     let mut mine: Vec<u32> = getgroups().unwrap_or_default().iter().map(|g| g.as_raw()).collect();
     mine.push(getgid().as_raw());
-    let by_command = !Path::new("/etc/NIXOS").exists() && ["sudo", "usermod"].into_iter().all(installed);
+    let nixos = Path::new("/etc/NIXOS").exists();
+    let by_command = !nixos && ["sudo", "usermod"].into_iter().all(installed);
     let join = |group: &str| join(group, &groups, &user, &mine, by_command);
     let socket = socket_path();
     Read {
@@ -43,6 +44,7 @@ pub fn read() -> Read {
         crash_log: crash_log_bytes(&db_path()),
         others: Path::new("/proc/1/stat").exists(),
         assistants: agent::present(),
+        nixos,
     }
 }
 

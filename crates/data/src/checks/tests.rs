@@ -569,3 +569,26 @@ fn whether_the_firewall_logs_is_read_from_its_own_settings() {
     assert_eq!(logging(nft("log prefix \"nft-drop: \" drop")), Some(true));
     assert_eq!(logging(nft("include \"/etc/nftables.d/*.nft\"")), None);
 }
+
+#[test]
+fn nixos_has_its_own_firewall_and_is_told_how_to_switch_it_on() {
+    let nixos = || arch().file("etc/NIXOS", "").port(8080, "0.0.0.0", Some("python3"));
+    assert_eq!(state(nixos().service("firewall.service"), Kind::Firewall), State::Fine);
+    let check = find(nixos(), Kind::Firewall).unwrap();
+    assert_eq!(check.state, State::Look);
+    assert_eq!(commands(&check), ["networking.firewall.enable = true;"]);
+    // the name of the service means nothing elsewhere
+    let other = arch()
+        .service("firewall.service")
+        .port(8080, "0.0.0.0", Some("python3"));
+    assert_eq!(state(other, Kind::Firewall), State::Look);
+
+    let unit = "[Service]\nExecStart=/nix/store/a-nftables-ensure-deletions\nExecStart=/nix/store/b-nftables-rules\n";
+    let rules =
+        "table inet nixos-fw {\n chain input {\n  type filter hook input priority filter; policy drop;\n }\n}\n";
+    let nft = nixos()
+        .service("nftables.service")
+        .file("etc/systemd/system/nftables.service", unit)
+        .file("nix/store/b-nftables-rules", rules);
+    assert_eq!(state(nft, Kind::Firewall), State::Fine);
+}

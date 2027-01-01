@@ -23,6 +23,20 @@ systemctl --user enable --now sysmand`,
 systemctl --user enable --now sysmand`,
   },
   {
+    id: 'nixos',
+    label: 'NixOS',
+    intro: 'Try the app with nix run, or add the flake to your configuration; the module starts the collector for each user at login.',
+    code: `nix run github:mah3uz/sysman  # to try
+
+# flake.nix
+inputs.sysman.url = "github:mah3uz/sysman";
+inputs.sysman.inputs.nixpkgs.follows = "nixpkgs";
+
+# among the system's modules
+imports = [ inputs.sysman.nixosModules.default ];
+services.sysman.enable = true;`,
+  },
+  {
     id: 'other',
     label: 'Other distros',
     intro: 'The install script downloads the prebuilt x86-64 release from GitHub, verifies its checksums, installs it under /usr/local with sudo and starts the collector for you. Pass --version X.Y.Z for another release, or --uninstall to remove exactly what it installed.',
@@ -68,7 +82,7 @@ const helper = `sudo systemctl enable --now sysman-helper`
         <p v-reveal class="eyebrow">Install</p>
         <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Up and recording in a minute.</h2>
         <p v-reveal="120" class="mt-5 text-lg leading-relaxed text-muted">
-          Packages for Arch and Debian-based systems, a script for everything else. Each one installs the
+          Packages for Arch and Debian-based systems, a flake for NixOS, a script for everything else. Each one installs the
           collector, the app with its desktop entry, sysmanctl for the terminal, and the helper, which stays off until you turn it on.
         </p>
       </div>
@@ -129,6 +143,7 @@ const helper = `sudo systemctl enable --now sysman-helper`
             Advanced; it asks for authentication. Or from a terminal:
           </p>
           <CodeBlock v-reveal="200" class="mt-4" :code="helper" />
+          <p class="mt-4 text-sm text-subtle">On NixOS, set <span class="inline-code">services.sysman.helper.enable = true;</span> instead and rebuild.</p>
           <p class="mt-4 text-sm text-subtle">
             The socket is open to the <span class="inline-code">wheel</span> group on Arch and to
             <span class="inline-code">sudo</span> on Debian and Ubuntu. Add yourself to it if you are not

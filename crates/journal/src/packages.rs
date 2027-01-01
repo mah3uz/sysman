@@ -1,6 +1,7 @@
-//! Package-manager history from pacman, dpkg, apt and zypper logs and dnf's databases, grouped into transactions.
+//! Package-manager history from pacman, dpkg, apt, zypper, dnf and Nix, grouped into transactions.
 
 pub mod dnf;
+pub mod nix;
 mod version;
 mod zypp;
 
@@ -24,6 +25,7 @@ pub enum Manager {
     Apt,
     Dnf,
     Zypp,
+    Nix,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,10 +323,17 @@ fn apt_change(action: Action, entry: &str) -> Option<Change> {
     })
 }
 
-/// Reads whichever of pacman, dpkg, apt, dnf and zypper history exist on this machine; transactions
-/// that ended before `since_us` are dropped.
-pub fn read_history(since_us: u64, ask: impl FnOnce(Request) -> Option<Answer>) -> Result<Vec<Transaction>> {
-    Ok(read_history_under(Path::new("/"), since_us, &TimeZone::system(), ask))
+/// Every history this machine has, without the transactions that ended before `since_us`.
+pub fn read_history(
+    since_us: u64,
+    ask: impl FnOnce(Request) -> Option<Answer>,
+    nix_store: nix::Run,
+) -> Result<Vec<Transaction>> {
+    let root = Path::new("/");
+    let mut all = read_history_under(root, since_us, &TimeZone::system(), ask);
+    all.extend(nix::Nix::here(root).history(since_us, u64::MAX, nix_store).transactions);
+    all.sort_by_key(|t| t.start_us);
+    Ok(all)
 }
 
 /// [`read_history`] on the system under `root`.

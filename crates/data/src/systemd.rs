@@ -1,4 +1,5 @@
 use std::io;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// A unit the app turns on and off.
@@ -58,6 +59,11 @@ pub struct Ran {
 /// Runs a program to completion; tests put a fake in place of `systemctl`.
 pub trait Runner: Send + Sync {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<Ran>;
+
+    /// There the configuration says which units are on, and `systemctl enable` cannot change it.
+    fn nixos(&self) -> bool {
+        false
+    }
 }
 
 pub struct System;
@@ -71,6 +77,10 @@ impl Runner for System {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    fn nixos(&self) -> bool {
+        Path::new("/etc/NIXOS").exists()
     }
 }
 
@@ -114,6 +124,16 @@ pub fn query(runner: &dyn Runner, service: Service) -> Result<Unit, String> {
 
 /// For a system unit systemd asks polkit, which shows the system's authentication dialog.
 pub fn set(runner: &dyn Runner, service: Service, on: bool) -> Result<(), String> {
+    if runner.nixos() {
+        let option = if service == HELPER {
+            "services.sysman.helper.enable"
+        } else {
+            "services.sysman.enable"
+        };
+        return Err(format!(
+            "On NixOS this is set in your configuration: {option} = {on}; then rebuild the system."
+        ));
+    }
     run(runner, service.toggle_args(on))
 }
 
@@ -217,6 +237,26 @@ mod tests {
             *runner.calls.lock().unwrap(),
             ["systemctl enable --now sysman-helper.service"]
         );
+    }
+
+    struct NixOs;
+
+    impl Runner for NixOs {
+        fn run(&self, _: &str, _: &[&str]) -> io::Result<Ran> {
+            panic!("nothing is run")
+        }
+
+        fn nixos(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_switch_on_nixos_names_the_option_instead_of_failing() {
+        let said = set(&NixOs, HELPER, true).unwrap_err();
+        assert!(said.contains("services.sysman.helper.enable = true;"), "{said}");
+        let said = set(&NixOs, COLLECTOR, false).unwrap_err();
+        assert!(said.contains("services.sysman.enable = false;"), "{said}");
     }
 
     #[test]

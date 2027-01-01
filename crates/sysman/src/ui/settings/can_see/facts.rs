@@ -89,6 +89,7 @@ pub struct Read {
     /// Whether the system shows this user the processes of others.
     pub others: bool,
     pub assistants: Vec<Agent>,
+    pub nixos: bool,
 }
 
 pub(super) fn join(group: &str, groups: &str, user: &str, mine: &[u32], by_command: bool) -> Join {

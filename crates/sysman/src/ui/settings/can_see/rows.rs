@@ -167,6 +167,16 @@ fn collector(f: &Facts) -> Row {
         }
         Systemd::Said(unit) => unit,
     };
+    if read.nixos
+        && (!unit.installed || !unit.enabled && !matches!(unit.active.as_str(), "active" | "activating" | "failed"))
+    {
+        let state = if unit.installed {
+            State::Off
+        } else {
+            State::NotInstalled
+        };
+        return row.lacks(state, none, declared("services.sysman.enable = true;"));
+    }
     if !unit.installed {
         let how =
             "It is part of sysman's package and of install.sh. Built from source, it is installed beside the app.";
@@ -251,6 +261,15 @@ fn helper(f: &Facts) -> Row {
         }
         Systemd::Said(unit) => unit,
     };
+    let nixos = f.read.as_ref().is_some_and(|r| r.nixos);
+    if nixos && !matches!(unit.active.as_str(), "active" | "activating" | "failed") {
+        let state = if unit.installed {
+            State::Off
+        } else {
+            State::NotInstalled
+        };
+        return row.lacks(state, none, declared("services.sysman.helper.enable = true;"));
+    }
     if !unit.installed {
         let how = "It is part of sysman's package and of install.sh, and off until it is switched on.";
         return row.lacks(State::NotInstalled, none, [say(how)]);
@@ -280,6 +299,10 @@ fn helper(f: &Facts) -> Row {
             row.lacks(State::Off, none, steps)
         }
     }
+}
+
+fn declared(line: &str) -> [Step; 2] {
+    [say("In your NixOS configuration, then rebuild the system:"), run(line)]
 }
 
 fn joining(join: &Join) -> Vec<Step> {

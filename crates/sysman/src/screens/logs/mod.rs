@@ -1662,6 +1662,7 @@ fn compute(
         Manager::Apt => "apt history",
         Manager::Dnf => "dnf history",
         Manager::Zypp => "zypper history",
+        Manager::Nix => "Nix generations",
     });
     View {
         key,

@@ -32,7 +32,7 @@ fn lately() -> Range {
 
 fn walked(roots: &[&Path], home: Option<&Path>) -> Walked {
     let roots: Vec<PathBuf> = roots.iter().map(|r| r.to_path_buf()).collect();
-    walk(&roots, home, lately(), now_us(), &|| false)
+    walk(&roots, home, lately(), now_us(), false, &|| false)
 }
 
 fn names(walked: &Walked, root: &Path) -> Vec<String> {
@@ -212,10 +212,10 @@ fn a_walk_that_is_stopped_or_finds_no_folder_says_so() {
     let dir = tempfile::tempdir().unwrap();
     put(dir.path(), "a/b.conf");
     let roots = [dir.path().to_path_buf()];
-    let stopped = walk(&roots, None, lately(), now_us(), &|| true);
+    let stopped = walk(&roots, None, lately(), now_us(), false, &|| true);
     assert!(stopped.found.is_empty());
     assert_eq!(stopped.unread.len(), 1);
-    let missing = walk(&[dir.path().join("none")], None, lately(), now_us(), &|| false);
+    let missing = walk(&[dir.path().join("none")], None, lately(), now_us(), false, &|| false);
     assert_eq!(missing.unread.len(), 1);
 }
 
@@ -265,4 +265,20 @@ fn files_written_along_with_packages_do_not_hide_a_change_made_by_hand() {
     let mut short: Vec<_> = changes.iter().map(|c| (c.name.as_str(), c.with_packages)).collect();
     short.sort();
     assert_eq!(short, [("/etc", true), ("/etc/ssh/sshd_config", false)]);
+}
+
+#[test]
+fn on_nixos_links_into_the_store_are_not_changed_settings() {
+    let made = tempfile::tempdir().unwrap();
+    put(made.path(), "real.conf");
+    symlink("/nix/store/abc-etc/etc/hosts", made.path().join("hosts")).unwrap();
+    symlink("/etc/static/profile", made.path().join("profile")).unwrap();
+    symlink("/dev/null", made.path().join("masked")).unwrap();
+    let found = |nixos| {
+        let walked = walk(&[made.path().to_path_buf()], None, lately(), now_us(), nixos, &|| false);
+        (names(&walked, made.path()), walked.left_out.len())
+    };
+    assert_eq!(found(true), (vec!["masked".to_owned(), "real.conf".to_owned()], 1));
+    assert_eq!(found(false).0, ["hosts", "masked", "profile", "real.conf"]);
+    assert_eq!(found(false).1, 3);
 }

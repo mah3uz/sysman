@@ -607,6 +607,9 @@ pub fn restart_needed(root: &Path) -> Result<Option<Vec<String>>, String> {
     if in_container(root) {
         return Err("Not checked in a container".into());
     }
+    if exists("etc/NIXOS") {
+        return nixos_restart(root);
+    }
     if exists("run/reboot-required") {
         let list = std::fs::read_to_string(root.join("run/reboot-required.pkgs")).unwrap_or_default();
         let mut packages: Vec<String> = list
@@ -647,6 +650,19 @@ pub fn restart_needed(root: &Path) -> Result<Option<Vec<String>>, String> {
     } else {
         Err("This kernel has no module folder to check".into())
     }
+}
+
+/// NixOS keeps what it started with beside what it runs now.
+fn nixos_restart(root: &Path) -> Result<Option<Vec<String>>, String> {
+    let of = |system: &str| {
+        ["kernel", "initrd", "kernel-modules"]
+            .map(|part| std::fs::read_link(root.join("run").join(system).join(part)).ok())
+    };
+    let (booted, current) = (of("booted-system"), of("current-system"));
+    if booted[0].is_none() || current[0].is_none() {
+        return Err("The running system's kernel could not be read".into());
+    }
+    Ok((booted != current).then(Vec::new))
 }
 
 pub fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String> {

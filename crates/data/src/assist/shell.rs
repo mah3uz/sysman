@@ -610,8 +610,23 @@ fn gives_no_option(run: &Part) -> bool {
 
 /// Without the folder, where only the system puts programs there. Another one can hold anything under a known name.
 fn name(word: &str) -> &str {
-    let system = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"];
-    let inner = system.iter().find_map(|folder| word.strip_prefix(folder));
+    // The last two and the profiles are NixOS's, which only root writes.
+    let system = [
+        "/usr/bin/",
+        "/bin/",
+        "/usr/sbin/",
+        "/sbin/",
+        "/run/current-system/sw/bin/",
+        "/run/wrappers/bin/",
+    ];
+    let profile = || {
+        let (user, inner) = word.strip_prefix("/etc/profiles/per-user/")?.split_once('/')?;
+        inner.strip_prefix("bin/").filter(|_| !["", ".", ".."].contains(&user))
+    };
+    let inner = system
+        .iter()
+        .find_map(|folder| word.strip_prefix(folder))
+        .or_else(profile);
     inner.filter(|name| !name.contains('/')).unwrap_or(word)
 }
 

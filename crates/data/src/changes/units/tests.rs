@@ -101,7 +101,7 @@ fn links_tell_what_was_enabled_masked_or_removed() {
         from: now_us() - DAY,
         to: now_us() + DAY,
     };
-    let (mut found, unread) = links(&[(root.clone(), false)], range);
+    let (mut found, unread) = links(&[(root.clone(), false)], range, false);
     found.sort_by(|a, b| a.name.cmp(&b.name));
     let short: Vec<_> = found
         .iter()
@@ -118,7 +118,7 @@ fn links_tell_what_was_enabled_masked_or_removed() {
     assert_eq!(unread, Vec::<String>::new());
 
     std::fs::remove_file(wants.join("ssh.service")).unwrap();
-    let (found, _) = links(&[(root, false)], range);
+    let (found, _) = links(&[(root, false)], range, false);
     let removed: Vec<_> = found.iter().filter(|c| c.kind == Kind::UnitLinkRemoved).collect();
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].name, "multi-user.target");
@@ -136,7 +136,7 @@ fn snapd_mounts_are_updates_of_snaps_not_units_a_person_turned_on() {
         from: now_us() - DAY,
         to: now_us() + DAY,
     };
-    let (found, _) = links(&[(dir.path().to_owned(), false)], range);
+    let (found, _) = links(&[(dir.path().to_owned(), false)], range, false);
     let newest = found.last().unwrap();
     assert_eq!(newest.kind, Kind::Package(PackageChange::Upgraded));
     assert_eq!(newest.name, "gnome-42");
@@ -151,13 +151,27 @@ fn snapd_mounts_are_updates_of_snaps_not_units_a_person_turned_on() {
 fn unit_folders_that_are_closed_or_absent_are_said() {
     let dir = tempfile::tempdir().unwrap();
     let range = Range { from: 0, to: now_us() };
-    assert_eq!(links(&[(dir.path().join("none"), false)], range).1.len(), 1);
+    assert_eq!(links(&[(dir.path().join("none"), false)], range, false).1.len(), 1);
     let closed = dir.path().join("closed");
     std::fs::create_dir(&closed).unwrap();
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (found, unread) = links(&[(closed.clone(), false)], range);
+    let (found, unread) = links(&[(closed.clone(), false)], range, false);
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(found.is_empty());
     assert_eq!(unread.len(), 1, "{unread:?}");
     assert!(unread[0].contains("could not be read"), "{unread:?}");
+}
+
+#[test]
+fn on_nixos_a_unit_folder_built_with_the_system_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("system");
+    std::os::unix::fs::symlink("/etc/static/systemd/none-here", &root).unwrap();
+    let range = Range { from: 0, to: u64::MAX };
+    assert_eq!(links(&[(root.clone(), false)], range, true), (Vec::new(), Vec::new()));
+    assert_eq!(
+        links(&[(root, false)], range, false).1.len(),
+        1,
+        "elsewhere it is looked for"
+    );
 }

@@ -1057,6 +1057,15 @@ Shared by the app's Logs screen and the daemon's event recorder.
   read them (zypper's also through the privileged helper) and the system is not updated as a whole image; rotated `.gz` and
   `.xz` files included. Each package change becomes an entry in the Packages
   category. The collector reads them again only when a time or size changed.
+- **Nix generations** (NixOS and Nix profiles), where `/nix/var/nix/profiles` exists. Nix keeps no log, so the
+  `*-N-link` generations of the system profile and of the user's `profile` and `home-manager` profiles are read, each
+  dated by its link and compared with the surviving one before it. The packages are the references
+  (`nix-store --query --references`, once for each store path) of the generation's `sw` and the user's per-user
+  environment, of `home-path`, or of the profile itself, with the kernel from the `kernel` link. Names are compared
+  with their sets of versions, so a rebuild with the same versions is no change. Where generations were removed, that
+  is said; without a working `nix-store` only the packages behind `bin`, `sbin` and `share/applications` are listed,
+  and that is said too. The collector keeps where the profiles and `/run/current-system` point, looks every 60 s, and
+  records what differs when one moves, so a rollback or `nixos-rebuild test` is recorded too.
 - **Log files** (`files`), read in place, never copied, indexed on disk or
   written to; no screen uses them yet.
   - `sources` finds them: a table of known programs (`known.rs`, one row

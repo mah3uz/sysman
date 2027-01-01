@@ -91,6 +91,22 @@ fn from_file(
     }
 }
 
+/// NixOS gives nft its rules as a file of the store, named only by the unit.
+fn nixos_nft(m: &Machine) -> Option<Wall> {
+    let unit = m.text("etc/systemd/system/nftables.service").unwrap_or_default();
+    let rules = unit
+        .lines()
+        .filter_map(|l| l.strip_prefix("ExecStart=/"))
+        .find(|path| path.ends_with("-nftables-rules"));
+    from_file(
+        m,
+        "nftables",
+        &["nftables.service"],
+        &[rules.unwrap_or("etc/nftables.conf")],
+        nft_refuses,
+    )
+}
+
 fn walls(m: &Machine) -> Vec<Wall> {
     let firewalld = (m.on("firewalld.service") == Some(true))
         .then(|| Wall::Filters("firewalld", "running; keeps out what its zone does not allow".into()));
@@ -112,7 +128,17 @@ fn walls(m: &Machine) -> Vec<Wall> {
         ],
         iptables_refuses,
     );
-    [ufw(m), firewalld, nft, iptables].into_iter().flatten().collect()
+    let (nft, nixos) = if m.has("etc/NIXOS") {
+        let own = (m.on("firewall.service") == Some(true))
+            .then(|| Wall::Filters("NixOS firewall", "running; keeps out what no rule allows".into()));
+        (nixos_nft(m), own)
+    } else {
+        (nft, None)
+    };
+    [ufw(m), firewalld, nft, iptables, nixos]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn logs(m: &Machine, name: &str) -> Option<bool> {
@@ -201,6 +227,9 @@ pub(super) fn check(m: &Machine) -> Check {
         _ => None,
     });
     let look = |c: Check| match m.reachable() {
+        _ if m.has("etc/NIXOS") => c
+            .say("In your NixOS configuration, then rebuild the system:")
+            .run("networking.firewall.enable = true;"),
         _ if m.has("usr/bin/firewall-cmd") => c.run("sudo systemctl enable --now firewalld"),
         _ if m.has("etc/ufw/ufw.conf") => {
             let c = c

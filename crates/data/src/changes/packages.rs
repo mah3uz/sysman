@@ -9,7 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
 use journal::Entry;
-use journal::packages::{self as logs, Action, Manager, Transaction, Zypp, dnf, order};
+use journal::packages::{self as logs, Action, Manager, Transaction, Zypp, dnf, nix, order};
 use journal::reader::{Fields, Filter, Seek as To};
 use schema::helper::Request;
 use schema::zypper::Answer;
@@ -78,8 +78,12 @@ fn read(
     if rpm {
         reading.rpm(present("run/ostree-booted"));
     }
-    if !(pacman || dpkg || rpm) {
-        let why = "No pacman, dpkg or rpm was found; other package managers are not read";
+    let nix = nix::Nix::here(root);
+    if nix.present() {
+        reading.nix(&nix);
+    }
+    if !(pacman || dpkg || rpm || nix.present()) {
+        let why = "No pacman, dpkg, rpm or Nix was found; other package managers are not read";
         reading.unread.push(why.into());
     }
     let Reading { mut found, unread, .. } = reading;
@@ -198,6 +202,26 @@ impl Reading<'_> {
         if !read {
             self.rpm_times();
         }
+    }
+
+    fn nix(&mut self, nix: &nix::Nix) {
+        let nix_store = |args: &[&str]| {
+            let ran = self.runner.run("nix-store", args).ok()?;
+            ran.ok.then_some(ran.stdout)
+        };
+        let history = nix.history(self.range.from, self.range.to, &nix_store);
+        if history.first_us.is_some_and(|first| first > self.range.from) {
+            let why = "The Nix generations begin after the start of this time";
+            self.unread.push(why.into());
+        }
+        if history.partial {
+            self.unread.push(nix::PARTIAL.into());
+        }
+        if history.gap {
+            let why = "Some Nix generations were removed, so what changed across them shows as one step";
+            self.unread.push(why.into());
+        }
+        self.keep(history.transactions, Source::NixProfiles);
     }
 
     fn zypper(&mut self) -> Option<(Answer, Parts)> {

@@ -51,7 +51,8 @@ pub(super) fn load(out: &mut Changes, range: Range, stop: &Stop) {
     let now = now_us();
     let home = std::env::home_dir().and_then(|h| fs::canonicalize(h).ok());
     for (subject, roots, home) in [(Subject::SystemFiles, system, None), (Subject::UserFiles, user, home)] {
-        let mut walked = walk(&roots, home.as_deref(), range, now, &|| stop.now());
+        let nixos = Path::new("/etc/NIXOS").exists();
+        let mut walked = walk(&roots, home.as_deref(), range, now, nixos, &|| stop.now());
         // system files wait for the packages that explain them
         if subject == Subject::UserFiles {
             group_in(&mut walked.found, &roots.map(|r| fs::canonicalize(&r).unwrap_or(r)));
@@ -89,7 +90,14 @@ struct Folder {
     profile: bool,
 }
 
-fn walk(roots: &[PathBuf], home: Option<&Path>, range: Range, now: u64, stopped: &dyn Fn() -> bool) -> Walked {
+fn walk(
+    roots: &[PathBuf],
+    home: Option<&Path>,
+    range: Range,
+    now: u64,
+    nixos: bool,
+    stopped: &dyn Fn() -> bool,
+) -> Walked {
     let mut out = Walked::default();
     let mut found: Vec<(PathBuf, Change)> = Vec::new();
     let mut recent: HashMap<PathBuf, Recent> = HashMap::new();
@@ -163,6 +171,10 @@ fn walk(roots: &[PathBuf], home: Option<&Path>, range: Range, now: u64, stopped:
             };
             let name = name.to_string_lossy();
             let link = meta.file_type().is_symlink();
+            // each rebuild makes these anew
+            if link && nixos && of_the_system(&path) {
+                continue;
+            }
             // settings kept in one folder of the home and linked from here are still this program's
             let followed = (link && folder.program.is_none())
                 .then(|| inside(&path, &folder.path, home?))
@@ -341,6 +353,10 @@ fn inside(link: &Path, folder: &Path, home: &Path) -> Option<Metadata> {
 fn leads_out(link: &Path, root: &Path) -> bool {
     fs::read_link(link)
         .is_ok_and(|to| to.components().any(|c| c == Component::ParentDir) || to.is_absolute() && !to.starts_with(root))
+}
+
+pub(super) fn of_the_system(link: &Path) -> bool {
+    fs::read_link(link).is_ok_and(|to| to.starts_with("/nix/store") || to.starts_with("/etc/static"))
 }
 
 fn unit_link(folder: &Path) -> bool {

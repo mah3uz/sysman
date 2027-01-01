@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::atomic::AtomicBool;
 use std::time::{Instant, SystemTime};
 
@@ -163,6 +164,51 @@ fn a_log_folder_that_may_not_be_read_is_not_called_a_missing_log() {
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(unread.len(), 1, "{unread:?}");
     assert!(unread[0].starts_with("/var/log could not be read"), "{unread:?}");
+}
+
+#[test]
+fn nixos_generations_are_package_changes_and_a_missing_nix_store_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let profiles = root.join("nix/var/nix/profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    let mut refs = HashMap::new();
+    for (number, version) in [(1, "3.5.1"), (2, "3.5.3")] {
+        let [top, sw, htop] = ["nixos-system", "system-path", &format!("htop-{version}")]
+            .map(|name| format!("/nix/store/{number:032}-{name}"));
+        put(root, &format!("{}/bin/htop", &htop[1..]), "");
+        for (at, to) in [
+            (format!("{sw}/bin/htop"), format!("{htop}/bin/htop")),
+            (format!("{top}/sw"), sw.clone()),
+        ] {
+            fs::create_dir_all(root.join(&at[1..]).parent().unwrap()).unwrap();
+            symlink(to, root.join(&at[1..])).unwrap();
+        }
+        symlink(&top, profiles.join(format!("system-{number}-link"))).unwrap();
+        refs.insert(sw, format!("{htop}\n"));
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros() as u64;
+    let lately = Range {
+        from: now - 3_600_000_000,
+        to: now + 3_600_000_000,
+    };
+    let (found, unread) = read_in(
+        root,
+        &Fake(|_: &str, _: &[&str]| ran("").map(|r| Ran { ok: false, ..r })),
+        lately,
+    );
+    assert_eq!(short(&found), [(Upgraded, "htop", Some("3.5.1"), Some("3.5.3"))]);
+    assert_eq!(found[0].source, Source::NixProfiles);
+    assert!(unread.contains(&nix::PARTIAL.to_owned()), "{unread:?}");
+    assert!(!unread.iter().any(|why| why.starts_with("No pacman")), "{unread:?}");
+
+    let store = Fake(move |program: &str, args: &[&str]| {
+        assert_eq!(program, "nix-store");
+        ran(&refs[args[2]])
+    });
+    let (found, unread) = read_in(root, &store, lately);
+    assert_eq!(short(&found), [(Upgraded, "htop", Some("3.5.1"), Some("3.5.3"))]);
+    assert!(!unread.contains(&nix::PARTIAL.to_owned()), "{unread:?}");
 }
 
 #[test]
