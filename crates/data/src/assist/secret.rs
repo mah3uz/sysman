@@ -422,7 +422,7 @@ fn named(path: &str, globs: bool) -> bool {
         || last.starts_with("authorized_keys")
         || parts.len() > 1 && parts[parts.len() - 2] == ".ssh" && *last == "config"
         || [".env.example", ".env.sample", ".env.template"].contains(last)
-        || ["/usr/", "/etc/ssl/certs", "/etc/ca-certificates"]
+        || ["/usr/", "/nix/store/", "/etc/ssl/certs", "/etc/ca-certificates"]
             .iter()
             .any(|of_all| path.starts_with(of_all));
     // A variable between the two is not in the word.
@@ -728,5 +728,12 @@ mod tests {
         assert!(of_files([at("notes").to_str().unwrap()], home.path()).is_some());
         fs::write(at("plain"), "").unwrap();
         assert_eq!(of("cat ~/plain", home.path()), None);
+    }
+
+    #[test]
+    fn the_nix_store_is_everybodys_to_read() {
+        let home = Path::new("/home/ada");
+        assert_eq!(of("cat /nix/store/abc-openssl/etc/ssl/private.key", home), None);
+        assert!(of("cat /srv/nix/store/private.key", home).is_some());
     }
 }

@@ -730,3 +730,29 @@ fn a_restart_names_what_asked_for_it() {
         ["A restart is needed to finish updating a, b, c and others"]
     );
 }
+
+#[test]
+fn on_nixos_a_restart_waits_while_the_booted_kernel_is_not_the_current_one() {
+    // the release has a module folder nowhere on NixOS, which elsewhere would mean a replaced kernel
+    let made = root(
+        &[("etc/NIXOS", ""), RELEASE, LOADED],
+        &["run/booted-system", "run/current-system"],
+    );
+    let point = |system: &str, part: &str, to: &str| {
+        let link = made.path().join("run").join(system).join(part);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(to, link).unwrap();
+    };
+    assert!(restart_needed(made.path()).is_err(), "nothing to compare");
+    for system in ["booted-system", "current-system"] {
+        for part in ["kernel", "initrd", "kernel-modules"] {
+            point(system, part, "/nix/store/old");
+        }
+    }
+    assert_eq!(restart_needed(made.path()), Ok(None));
+    for part in ["kernel", "initrd", "kernel-modules"] {
+        point("current-system", part, "/nix/store/new");
+        assert_eq!(restart_needed(made.path()), Ok(Some(Vec::new())), "{part}");
+        point("current-system", part, "/nix/store/old");
+    }
+}
