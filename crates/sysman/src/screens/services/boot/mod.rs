@@ -597,7 +597,7 @@ impl Boot {
             .flex()
             .flex_col()
             .child(legend)
-            .child(div().flex_1().min_h_0().child(self.frame.table(cx)))
+            .child(self.frame.table(cx))
             .into_any_element()
     }
 }
