@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use flate2::read::MultiGzDecoder;
 
@@ -67,6 +68,11 @@ fn in_folders(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
 }
 
 impl Owners {
+    /// The table of [`find`]. Settings, which chose the file, says what is wrong with it.
+    pub fn found() -> Option<Arc<Self>> {
+        Self::load(&find()?).ok().map(Arc::new)
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         if !file.metadata().is_ok_and(|m| m.is_file()) {

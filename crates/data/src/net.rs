@@ -23,6 +23,12 @@ pub fn counted(name: &str) -> bool {
     name != "lo" && !["veth", "docker", "br-", "virbr"].iter().any(|p| name.starts_with(p))
 }
 
+/// Where bytes leave the computer: what a VPN, bridge, bond or VLAN counts, the adapter below it counts again.
+pub fn carries(name: &str) -> bool {
+    const LINKS: [&str; 8] = ["en", "eth", "wl", "ww", "ib", "ppp", "usb", "bnep"];
+    !name.contains('.') && LINKS.iter().any(|p| name.starts_with(p))
+}
+
 pub fn is_tcp(protocol: Protocol) -> bool {
     matches!(protocol, Protocol::Tcp | Protocol::Tcp6)
 }
