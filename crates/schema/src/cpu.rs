@@ -21,6 +21,11 @@ pub struct Cpu {
     pub temps_c: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_c10_pct: Option<f64>,
+    /// Mean share of time the online CPUs spent in their deepest idle state; only on the reading that ends a window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_idle_pct: Option<f64>,
 }
 
 /// Share of all CPU time; `user` and `nice` exclude guest time, which is `guest`.

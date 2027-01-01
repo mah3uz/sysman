@@ -2008,6 +2008,34 @@ mod tests {
     }
 
     #[test]
+    fn laptop_metrics_are_independent_history_series() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let mut record = sample(120, 40.0);
+        record["cpu"] = json!({"package_c10_pct": 25.0, "deep_idle_pct": 60.0});
+        record["power"] = json!({"BAT1": {"power_w": 10.5}});
+        record["platform"] = json!({"power_w": 11.0, "source": "battery"});
+        record["display"] = json!({"brightness_pct": 35.0});
+        db.write(&record).unwrap();
+        db.flush().unwrap();
+        let points = readings(&db.conn, Kind::Points);
+        for (path, expected) in [
+            ("/cpu/package_c10_pct", 25.0),
+            ("/cpu/deep_idle_pct", 60.0),
+            ("/power/BAT1/power_w", 10.5),
+            ("/platform/power_w", 11.0),
+            ("/display/brightness_pct", 35.0),
+        ] {
+            let id: i64 = db
+                .conn
+                .query_row("SELECT id FROM series WHERE path = ?1", [path], |row| row.get(0))
+                .unwrap();
+            let row = (0..points.len()).find(|&i| points.keys()[i].0 == id).unwrap();
+            assert_eq!(points.real(row, 0), Some(expected), "{path}");
+        }
+    }
+
+    #[test]
     fn minute_rollup_is_written_when_the_minute_closes() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);

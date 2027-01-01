@@ -636,6 +636,33 @@ pub const CHARTS: &[ChartDef] = &[
         &[line("Package", Orange, Path("/cpu/power_w"))],
     ),
     machine(
+        "computer_power",
+        "Whole computer power",
+        Group::Energy,
+        Unit::Watts,
+        ZERO,
+        &[line("Whole computer", Orange, Path("/platform/power_w"))],
+    ),
+    machine(
+        "processor_asleep",
+        "Processor asleep",
+        Group::Energy,
+        Unit::Percent,
+        PERCENT,
+        &[
+            line("Cores", Purple, Path("/cpu/deep_idle_pct")),
+            line("Whole processor", Indigo, Path("/cpu/package_c10_pct")),
+        ],
+    ),
+    machine(
+        "brightness",
+        "Screen brightness",
+        Group::Energy,
+        Unit::Percent,
+        PERCENT,
+        &[line("Brightness", Teal, Path("/display/brightness_pct"))],
+    ),
+    machine(
         "battery_charge",
         "Battery charge",
         Group::Energy,
@@ -896,6 +923,18 @@ mod tests {
         );
         let overview = Preset::Overview.resolve(KNOWN);
         assert!(overview.contains(&"memory") && !overview.contains(&"iops"));
+    }
+
+    #[test]
+    fn laptop_readings_are_offered_one_by_one_as_the_hardware_gives_them() {
+        let ids = ["computer_power", "processor_asleep", "brightness"];
+        for id in ids {
+            assert!(!chart(id).unwrap().available(KNOWN), "{id} without its series");
+        }
+        let cores = chart("processor_asleep").unwrap().resolve(&["/cpu/deep_idle_pct"]);
+        let labels: Vec<&str> = cores.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["Cores"], "most processors have no figure for the whole");
+        assert_eq!(chart("computer_power").unwrap().unit, Unit::Watts);
     }
 
     #[test]
