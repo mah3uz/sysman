@@ -148,10 +148,7 @@ mod tests {
             ("Look at `", "Look at"),
             ("See [the notes](https://ex", "See the notes"),
             ("See [the no", "See the no"),
-            (
-                "See [the notes](https://example.org) now",
-                "See [the notes](https://example.org) now",
-            ),
+            ("See [it](http://a.org) now", "See [it](http://a.org) now"),
             ("snake_case and 2 * 3", "snake_case and 2 * 3"),
             ("one **two *three", "one **two *three***"),
             ("A paragraph\n-", "A paragraph"),

@@ -303,10 +303,8 @@ impl Help {
                     Body::Step(_) => row(Row::Step(item.key), who),
                     Body::Card(card) if card.state != CardState::Open => row(Row::Step(item.key), who),
                     _ => {
-                        if is_question {
-                            if let Some(text) = answer.take() {
-                                row(Row::Copy(text), None);
-                            }
+                        if let Some(text) = answer.take_if(|_| is_question) {
+                            row(Row::Copy(text), None);
                         }
                         row(
                             if is_question {
@@ -320,10 +318,8 @@ impl Help {
                 }
                 spoke = !is_question && (spoke || !neither);
             }
-            if !talking.working() {
-                if let Some(text) = answer {
-                    row(Row::Copy(text), None);
-                }
+            if let Some(text) = answer.filter(|_| !talking.working() && !waits) {
+                row(Row::Copy(text), None);
             }
             if talking.ending().is_some() {
                 row(Row::Ending, None);

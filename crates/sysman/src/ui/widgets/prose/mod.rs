@@ -291,8 +291,7 @@ pub fn words(id: impl Into<ElementId>, text: impl Into<String>) -> Stateful<Div>
     block(id, Kind::Plain, text.into())
 }
 
-/// A command, a file or what came of one under its title, with a button that copies it and long lines that scroll
-/// sideways.
+/// A command, a file or what came of one under its title, with Copy and long lines that scroll sideways.
 pub fn code(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
