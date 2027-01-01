@@ -21,8 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder,
+    MouseButton, NavigationDirection, ParentElement, Render, ScrollStrategy, SharedString, Styled,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -39,6 +39,7 @@ use crate::data::prefs::prefs;
 use crate::data::process::ProcessFeed;
 use crate::screens::disk::{Question, WhoUses, item};
 use crate::screens::free_space::{self, known};
+use crate::ui::actions::{GoBack, GoForward};
 use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::theme;
 use crate::ui::views;
@@ -565,22 +566,37 @@ impl DiskMap {
         self.travel(place, cx);
     }
 
-    fn retrace(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(at) = self.trail.1.checked_add_signed(by)
-            && let Some(place) = self.trail.0.get(at).copied()
-        {
-            self.trail.1 = at;
-            self.travel(place, cx);
+    fn retrace(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.trail.1.checked_add_signed(by) else {
+            return false;
+        };
+        let Some(place) = self.trail.0.get(at).copied() else {
+            return false;
+        };
+        self.trail.1 = at;
+        self.travel(place, cx);
+        true
+    }
+
+    /// Whether Back or Forward was one between folders here, and not between the app's tabs.
+    fn walked(&mut self, direction: NavigationDirection, cx: &mut Context<Self>) -> bool {
+        let by = match direction {
+            NavigationDirection::Back => -1,
+            NavigationDirection::Forward => 1,
+        };
+        matches!(self.mode, Mode::Map | Mode::Blocks) && self.tree.is_some() && self.retrace(by, cx)
+    }
+
+    fn outer(&self, tree: &Tree) -> Option<Place> {
+        match (self.zoom, self.depth) {
+            (ROOT, 0) => None,
+            (zoom, 0) => Some(level::home(tree, zoom)),
+            (zoom, depth) => Some((zoom, depth - 1)),
         }
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        if self.depth > 0 {
-            self.go_to((self.zoom, self.depth - 1), cx);
-        } else if let Some(tree) = &self.tree
-            && self.zoom != ROOT
-        {
-            let outer = level::home(tree, self.zoom);
+        if let Some(outer) = self.tree.as_ref().and_then(|tree| self.outer(tree)) {
             self.go_to(outer, cx);
         }
     }
@@ -894,13 +910,34 @@ impl DiskMap {
                 self.select(None, cx)
             }
             "escape" => self.back(cx),
-            "backspace" if map => self.back(cx),
+            "backspace" if map || self.mode == Mode::Blocks => self.back(cx),
             _ => {}
         }
     }
 
     fn whole(&self, narrow: bool, space: Option<gpui::Div>, body: AnyElement, cx: &Context<Self>) -> gpui::Div {
-        div()
+        let side_button = |d: gpui::Div, direction| {
+            d.on_mouse_down(
+                MouseButton::Navigate(direction),
+                cx.listener(move |this, _, _, cx| {
+                    if this.walked(direction, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+        };
+        let d = side_button(div(), NavigationDirection::Back);
+        side_button(d, NavigationDirection::Forward)
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| {
+                if !this.walked(NavigationDirection::Back, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
+                if !this.walked(NavigationDirection::Forward, cx) {
+                    cx.propagate();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -963,6 +1000,74 @@ mod tests {
             taken(600., cx),
             gpui::px(0.),
             "over the list, which keeps the whole window"
+        );
+    }
+
+    #[gpui::test]
+    fn back_goes_through_the_folders_before_it_leaves_the_page(cx: &mut gpui::TestAppContext) {
+        let mut scanned = tree(&[
+            ("home", 0, Kind::Folder),
+            ("home/sam", 0, Kind::Folder),
+            ("home/sam/a", 5, Kind::Document),
+            ("home/b", 5, Kind::Document),
+        ]);
+        scanned.nodes[0].name = std::ffi::OsStr::new(DEFAULT_ROOT).into();
+        diskmap::store(Arc::new(scanned));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::ui::theme::install(Default::default(), Default::default(), cx);
+        });
+        let live = cx.new(|_| Live::default());
+        let feed = cx.new(|_| ProcessFeed::default());
+        let (map, cx) = cx.add_window_view(|_, cx| DiskMap::new(live, feed, cx));
+        map.update(cx, |map, cx| map.set_mode(Mode::Map, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        cx.run_until_parked();
+        let middle = gpui::point(gpui::px(800.), gpui::px(360.));
+        let left = Rc::new(Cell::new(0));
+        let leaving = left.clone();
+        cx.update(|_, cx| {
+            cx.on_action(move |_: &GoBack, _| leaving.set(leaving.get() + 1));
+        });
+        let at = |cx: &mut gpui::VisualTestContext| map.read_with(cx, |map, _| map.zoom);
+        let press = |direction, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(middle, None, gpui::Modifiers::default());
+            cx.simulate_mouse_down(middle, MouseButton::Navigate(direction), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        map.update(cx, |map, cx| map.zoom_to(1, cx));
+        cx.run_until_parked();
+        press(NavigationDirection::Back, cx);
+        assert_eq!(at(cx), ROOT, "the side button goes to the folder before");
+        press(NavigationDirection::Forward, cx);
+        assert_eq!(at(cx), 1);
+        cx.dispatch_action(GoBack);
+        assert_eq!((at(cx), left.get()), (ROOT, 0), "so do the keys");
+        cx.dispatch_action(GoBack);
+        assert_eq!(
+            (at(cx), left.get()),
+            (ROOT, 1),
+            "from the first folder it leaves the page"
+        );
+
+        map.update(cx, |map, cx| map.zoom_to(1, cx));
+        cx.run_until_parked();
+        let beside = gpui::point(gpui::px(1265.), gpui::px(300.));
+        cx.simulate_click(beside, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(at(cx), ROOT, "a press beside the bubbles goes up");
+
+        map.update(cx, |map, cx| {
+            map.zoom_to(1, cx);
+            map.set_mode(Mode::Largest, cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(GoBack);
+        assert_eq!(
+            left.get(),
+            2,
+            "the lists are of all folders, so Back is the app's there"
         );
     }
 

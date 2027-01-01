@@ -26,6 +26,7 @@ use crate::screens::free_space::known::{self, Known};
 use crate::ui::context::find_in;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::folder::folder;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::ring::ring;
@@ -160,7 +161,7 @@ pub(super) fn list_side(narrow: bool, cx: &App) -> Div {
         .max_w(rem_px(540.))
 }
 
-pub(super) fn bubbles_side(chart: impl IntoElement, kinds: Vec<Option<Kind>>, cx: &App) -> Div {
+pub(super) fn bubbles_side(chart: impl IntoElement, kinds: Vec<Option<Kind>>, sign: Option<Div>, cx: &App) -> Div {
     let t = theme(cx);
     let names = kinds.into_iter().map(|kind| match kind {
         Some(kind) => legend::item(legend::square(kind_colour(kind)), kind.label()),
@@ -188,7 +189,8 @@ pub(super) fn bubbles_side(chart: impl IntoElement, kinds: Vec<Option<Kind>>, cx
                 .gap_y(rem_px(2.))
                 .text_size(t.body)
                 .text_color(t.text_secondary)
-                .children(names),
+                .children(names)
+                .children(sign),
         )
 }
 
@@ -222,7 +224,9 @@ impl DiskMap {
                 .child(self.strip(tree, &level, narrow, cx));
         }
         let (list, map) = (!narrow || !self.bubbles_only, !narrow || self.bubbles_only);
-        page.child(self.path_bar(tree, Some(&level), narrow.then_some(self.bubbles_only), cx))
+        let path = self.path_bar(tree, Some(&level), narrow.then_some(self.bubbles_only), cx);
+        let (above, beside) = if narrow { (Some(path), None) } else { (None, Some(path)) };
+        page.children(above)
             .child(
                 div()
                     .flex_1()
@@ -232,7 +236,18 @@ impl DiskMap {
                     .when(list, |d| {
                         d.child(list_side(narrow, cx).child(self.items(tree, level.clone(), cx)))
                     })
-                    .when(map, |d| d.child(self.bubbles(tree, &level, items, still, cx))),
+                    .when(map, |d| {
+                        let bubbles = self.bubbles(tree, &level, items, still, cx).min_h_0();
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .children(beside)
+                                .child(bubbles),
+                        )
+                    }),
             )
             .children(self.who_uses(cx))
             .child(self.strip(tree, &level, narrow, cx))
@@ -246,14 +261,9 @@ impl DiskMap {
         cx: &Context<Self>,
     ) -> Div {
         let t = theme(cx);
+        let centred = bubbles_only.is_none();
         let (trail, at) = (&self.trail.0, self.trail.1);
-        let name = |id: u32| {
-            if id == ROOT {
-                root_name(&self.root, 40)
-            } else {
-                tree.name(id).to_string()
-            }
-        };
+        let name = |id: u32| self.folder_name(tree, id);
         let step = |id: &'static str, icon: IconName, to: Option<Place>, by: isize, word: &str| {
             let tooltip = match to {
                 Some((id, 0)) => format!("{word} to {}", name(id)),
@@ -262,12 +272,14 @@ impl DiskMap {
             };
             Button::new(id)
                 .ghost()
-                .xsmall()
+                .when(!centred, |b| b.small())
                 .icon(Icon::new(icon))
-                .map(|b| crate::ui::widgets::button::named(b, tooltip))
+                .map(|b| named(b, tooltip))
                 .disabled(to.is_none())
                 .tab_stop(to.is_some())
-                .on_click(cx.listener(move |this, _, _, cx| this.retrace(by, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.retrace(by, cx);
+                }))
         };
         let earlier = at.checked_sub(1).and_then(|i| trail.get(i)).copied();
         let later = trail.get(at + 1).copied();
@@ -288,7 +300,12 @@ impl DiskMap {
                 .flex_shrink_0()
                 .text_color(t.text_tertiary)
         };
-        bar(cx)
+        let line = if centred {
+            path_head(cx)
+        } else {
+            bar(cx).text_size(t.body)
+        };
+        line.when(centred, |d| d.child(div().flex_1()))
             .child(
                 div()
                     .flex()
@@ -303,7 +320,8 @@ impl DiskMap {
                 let said = format!("Go to {}", part.map_or_else(|| name(id), |_| text.clone()));
                 let crumb = div()
                     .id(("disk-map-crumb", i))
-                    .px(rem_px(4.))
+                    .px(rem_px(6.))
+                    .py(rem_px(3.))
                     .rounded(rem_px(4.))
                     .max_w(rem_px(260.))
                     .truncate()
@@ -328,18 +346,25 @@ impl DiskMap {
             .when_some(small, |d, level| {
                 d.child(separator()).child(
                     div()
-                        .px(rem_px(4.))
+                        .px(rem_px(6.))
                         .truncate()
                         .font_weight(t.weight_semibold)
                         .text_color(t.text)
                         .child(level.name()),
                 )
             })
-            .child(div().flex_1())
+            .when(bubbles_only.is_some(), |d| d.child(div().flex_1()))
             .map(|d| match bubbles_only {
-                None => d
-                    .children(self.sign(tree, cx))
-                    .child(footnote(total, cx).flex_shrink_0().font_features(t.numbers.clone())),
+                None => d.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(rem_px(14.))
+                        .children(self.sign(tree, cx).filter(|_| level.is_none()))
+                        .child(footnote(total, cx).flex_shrink_0().font_features(t.numbers.clone())),
+                ),
                 Some(only) => {
                     let this = cx.entity().downgrade();
                     d.child(
@@ -362,11 +387,19 @@ impl DiskMap {
             })
     }
 
+    fn folder_name(&self, tree: &Tree, id: u32) -> String {
+        if id == ROOT {
+            root_name(&self.root, 40)
+        } else {
+            tree.name(id).to_string()
+        }
+    }
+
     /// What the sign beside some names means.
     fn sign(&self, tree: &Tree, cx: &App) -> Option<Div> {
         let mut below = tree.node(self.zoom).children.iter();
         let shown = below.any(|id| known(tree, Item::Node(*id), cx).is_some_and(|k| k.comes_back()));
-        shown.then(|| known::comes_back(cx).pr(rem_px(14.)))
+        shown.then(|| known::comes_back(cx))
     }
 
     fn items(&self, tree: &Arc<Tree>, level: Rc<Level>, cx: &Context<Self>) -> Div {
@@ -482,12 +515,15 @@ impl DiskMap {
                     .ok();
             },
         );
-        bubbles_side(chart, kinds, cx)
+        bubbles_side(chart, kinds, self.sign(tree, cx), cx)
     }
 
     fn pressed(&mut self, item: Option<Item>, cx: &mut Context<Self>) {
         let Some(item) = item else {
-            return self.select(None, cx);
+            if (self.zoom, self.depth) == (ROOT, 0) {
+                return self.select(None, cx);
+            }
+            return self.back(cx);
         };
         match item {
             Item::Node(id) if !self.tree.as_ref().is_some_and(|t| t.openable(id)) => {
@@ -675,7 +711,22 @@ fn path_of(tree: &Tree, id: u32) -> PathBuf {
     tree.path(if n.is(FOLD) { n.parent } else { id })
 }
 
-pub(super) fn bar(cx: &App) -> Div {
+/// The path over the middle of the bubbles, in reach of them in a large window.
+pub(super) fn path_head(cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(rem_px(4.))
+        .h(rem_px(44.))
+        .px(rem_px(14.))
+        .text_size(t.page_title)
+        .text_color(t.text_secondary)
+}
+
+fn bar(cx: &App) -> Div {
     let t = theme(cx);
     hairline_bottom(
         div()

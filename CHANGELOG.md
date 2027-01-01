@@ -133,7 +133,8 @@ A recorded history is converted in the background after the update, and sysman 0
 - **Find in Disk:** files by name, size, age and owner, or text inside files with passwords hidden. Each search can be copied as
   a command.
 - **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
-- **Disk Map** opens as a list beside bubbles sized by what each folder holds: click one to go in, Escape to go back. The
+- **Disk Map** opens as a list beside bubbles sized by what each folder holds: click one to go in. Escape, a click
+  beside the bubbles, the mouse's Back button or the path above them goes back. The
   earlier map is still there as *Blocks*. What is too small for a bubble is in one bubble of smaller items, which opens the
   same way.
 - **Disk Map:** in a narrow window the details panel gives way as the side panels of other pages do.
