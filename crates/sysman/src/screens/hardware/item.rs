@@ -913,7 +913,7 @@ impl Hardware {
         let p = |f: &str| path(&["gpu", "devices", slot, f]);
         let mut chips = Vec::new();
         if let Some(d) = d {
-            chips.push(status_chip(t, format!("{} · {}", d.driver, d.backend), t.blue));
+            chips.push(status_chip(t, format!("Driver {} · {}", d.driver, d.backend), t.blue));
             if let Some(u) = d.util_pct {
                 chips.push(status_chip(t, format!("{u:.0}% busy"), t.green));
             }
@@ -928,10 +928,10 @@ impl Hardware {
                 chips.push(status_chip(t, Unit::Watts.format(w), t.orange));
             }
             if let Some(ps) = &d.pstate {
-                chips.push(status_chip(t, ps.clone(), t.purple));
+                chips.push(status_chip(t, format!("Performance state {ps}"), t.purple));
             }
             if let Some(ps) = &d.power_state {
-                chips.push(status_chip(t, format!("PCI {ps}"), t.text_secondary));
+                chips.push(status_chip(t, format!("Power state {ps}"), t.text_secondary));
             }
         }
         let mut body = Vec::new();
@@ -1567,7 +1567,7 @@ impl Hardware {
             ));
         }
         if let Some(d) = dev.and_then(|d| d.driver.clone()) {
-            chips.push(status_chip(t, d, t.purple));
+            chips.push(status_chip(t, format!("Driver {d}"), t.purple));
         }
         let signal = now
             .and_then(|n| n.signal_dbm)
@@ -2324,12 +2324,12 @@ impl Hardware {
             chips.push(status_chip(t, c.clone(), t.blue));
         }
         if let Some(d) = &p.driver {
-            chips.push(status_chip(t, d.clone(), t.purple));
+            chips.push(status_chip(t, format!("Driver {d}"), t.purple));
         }
         if let Some(ps) = &p.power_state {
             chips.push(status_chip(
                 t,
-                ps.clone(),
+                format!("Power state {ps}"),
                 if ps == "D0" { t.green } else { t.text_secondary },
             ));
         }
