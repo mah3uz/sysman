@@ -168,7 +168,11 @@ mod tests {
         other.join().unwrap();
         assert_eq!(prefs().lock().unwrap().get::<bool>(KEY), None);
         prefs().lock().unwrap().set(KEY, &true);
-        assert_eq!(prefs().lock().unwrap().get(KEY), Some(true), "it holds in the same test");
+        assert_eq!(
+            prefs().lock().unwrap().get(KEY),
+            Some(true),
+            "it holds in the same test"
+        );
     }
 
     #[test]
