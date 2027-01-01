@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Services:** stopping or restarting a paused service of your own continues it first; before, systemd refused. For a
+  system service, or one paused along with its group, sysman says that it is paused.
+- **Disk Map:** in a narrow window the details panel gives way as the side panels of other pages do.
 - **Help**, in place of Insights: say what is wrong in your own words, such as "no sound" or "it is slow", and sysman looks
   for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
   try, and checks again afterwards. It can also say what changed since yesterday, and why the computer went off by itself.

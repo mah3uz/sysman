@@ -43,6 +43,7 @@ use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::theme;
 use crate::ui::views;
 use crate::ui::widgets::button::labelled;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::state::{self, State};
@@ -853,6 +854,7 @@ impl Render for DiskMap {
                     Mode::Largest | Mode::Oldest => self.table(&tree, cx).into_any_element(),
                     Mode::Kinds => self.kinds_view(&tree, cx).into_any_element(),
                 };
+                layout::place(None, Some(&self.rail), window, cx);
                 let rail = self
                     .shown
                     .filter(|id| (*id as usize) < tree.nodes.len() && sidebar::showing(&self.rail, cx))
@@ -931,6 +933,37 @@ mod tests {
         assert_eq!(at("sam/a"), None, "a file is not a folder to open");
         assert_eq!(at("sam/new"), None, "made since the scan");
         assert_eq!(node_at(&scanned, Path::new("/elsewhere")), None);
+    }
+
+    #[gpui::test]
+    fn the_details_lie_over_the_list_where_there_is_no_room_beside_it(cx: &mut gpui::TestAppContext) {
+        let mut scanned = tree(&[("home", 0, Kind::Folder), ("home/a", 5, Kind::Document)]);
+        scanned.nodes[0].name = std::ffi::OsStr::new(DEFAULT_ROOT).into();
+        diskmap::store(Arc::new(scanned));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::ui::theme::install(Default::default(), Default::default(), cx);
+        });
+        let live = cx.new(|_| Live::default());
+        let feed = cx.new(|_| ProcessFeed::default());
+        let (map, cx) = cx.add_window_view(|_, cx| DiskMap::new(live, feed, cx));
+        map.update(cx, |map, cx| {
+            map.set_mode(Mode::Largest, cx);
+            map.select(Some(1), cx);
+        });
+        let taken = |width: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(520.)));
+            cx.run_until_parked();
+            // the panel slides by the real clock
+            std::thread::sleep(Duration::from_millis(200));
+            map.read_with(cx, |map, cx| map.rail.read(cx).width())
+        };
+        assert_eq!(taken(1280., cx), gpui::px(RAIL.default));
+        assert_eq!(
+            taken(600., cx),
+            gpui::px(0.),
+            "over the list, which keeps the whole window"
+        );
     }
 
     #[test]
