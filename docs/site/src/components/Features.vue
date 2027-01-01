@@ -12,7 +12,7 @@ const ask = [
 
 const assistant = [
   { text: 'Before anything is sent you see who gets it, all that is in it, and can change it.', dot: 'bg-accent' },
-  { text: 'It works with your own settings and permissions, as in a terminal. sysman shows you what it asks.', dot: 'bg-ok' },
+  { text: 'It looks around by itself. Before it changes something or opens a file with keys or passwords, it asks you.', dot: 'bg-ok' },
   { text: 'Settings, Assistants shows one command to copy. sysman installs nothing and holds no account.', dot: 'bg-cool' },
   { text: 'Passwords that sysman recognises are taken out of what it sends.', dot: 'bg-violet' },
 ]

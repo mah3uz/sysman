@@ -107,9 +107,10 @@ const paths = [
           <div class="answer">
             <p>
               Claude, Codex, Gemini or Antigravity, OpenCode (2.5 or newer), goose (1.40 or newer) or a model on this
-              computer. None is needed. An assistant works with your own settings and permissions, as in a terminal, and
-              does its work itself. Its own permission system decides what it asks. sysman shows you the question: No,
-              Allow once and, if the assistant offers it, Always allow. For a step that needs an administrator, your
+              computer. None is needed. An assistant works with your own settings, as in a terminal. It can read
+              logs, settings and the state of services without asking. Before it changes something, or opens a file that can
+              hold keys or passwords, a card shows you what it wants: No, Allow once and, if the assistant offers it, Always
+              allow. For a step that needs an administrator, your
               desktop’s own password window opens, and sysman never sees the password.
             </p>
           </div>

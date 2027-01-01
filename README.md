@@ -26,7 +26,8 @@ No root is needed for any of them.
   what to try. Conversations are kept for 30 days, and a problem can be kept as a
   case with what helped.
 - **Go on with your own AI assistant,** if you like. You see what is sent before it
-  is sent. It works with your own settings and permissions, as in a terminal.
+  is sent. It can look around by itself, and asks
+  before it changes something or opens a file with keys or passwords.
 - **Look back:** every chart, the processes and the log at any time that was
   recorded, with one time range for all screens.
 - **Processes and services:** what each is for, why it runs, what starts it, and why

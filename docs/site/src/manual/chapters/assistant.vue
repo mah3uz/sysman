@@ -42,7 +42,7 @@ import Topic from '../Topic.vue'
       <b>Try again</b>.
     </p>
     <p class="note">
-      From then on the assistant works with your own settings and permissions, as in a terminal. What it reads can go to
+      From then on the assistant works with your own settings, as in a terminal. What it reads can go to
       its maker, unless the model is on this computer. sysman takes passwords out of what it sends itself, but not out of
       what the assistant reads.
     </p>
@@ -51,9 +51,11 @@ import Topic from '../Topic.vue'
 
   <Topic id="allow">
     <p>
-      The assistant does its work itself, and its own permission system decides what it asks about. When it asks, a card
-      shows you the command or the change. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
-      allow</b> is there if the assistant offers it.
+      The assistant can read logs, settings and the state of services without asking. Before it changes something, a card
+      shows you the command or the change. So it does before the assistant opens a file that can hold keys or passwords, such
+      as SSH keys or <code>.env</code>. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
+      allow</b> is there if the assistant offers it, but not for a step
+      that can’t be undone, such as deleting a folder, or that restarts the computer: that card is red and says so.
     </p>
     <p>
       For a step that needs an administrator, the assistant uses <code>pkexec</code>, and your desktop’s own window asks for
