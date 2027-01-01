@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::flows::Flows;
 use crate::net::Net;
 use crate::on_demand::OnDemand;
-use crate::{procs, rapl, smart, startup};
+use crate::{procs, rapl, smart, startup, zypper};
 
 const MIN_GAP: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 8;
@@ -37,6 +37,8 @@ pub struct Sources {
     pub open_files: Mutex<()>,
     /// As `open_files`, for walking every home folder.
     pub startup: Mutex<()>,
+    /// As `open_files`, for unpacking zypper's history.
+    pub zypper: Mutex<()>,
 }
 
 impl Sources {
@@ -71,6 +73,9 @@ impl Sources {
                 Err(smart_error.clone().unwrap_or_default())
             },
         );
+        if let Some(works) = zypper::works(&self.root) {
+            set("zypper", works);
+        }
         set("net", self.net.as_ref().map(drop).map_err(Clone::clone));
         let flows = self.flows.running();
         let flows = flows.as_ref().and_then(|f| f.get());
@@ -135,6 +140,10 @@ impl Sources {
 
     pub fn startup(&self) -> Result<schema::startup::Answer, String> {
         one_at_a_time(&self.startup, WALK_LIMIT, |stop| startup::read(&self.root, stop))?
+    }
+
+    pub fn zypper(&self, since: Option<&str>) -> Result<schema::zypper::Answer, String> {
+        one_at_a_time(&self.zypper, WALK_LIMIT, |stop| zypper::read(&self.root, since, stop))?
     }
 
     pub fn flows(&self) -> Result<helper::Flows, String> {
@@ -253,8 +262,9 @@ fn answer(line: &str, sources: &Sources) -> String {
         Ok(Request::Users { of }) => or_error(sources.users(&of)),
         Ok(Request::Deleted) => or_error(sources.deleted()),
         Ok(Request::Startup) => or_error(sources.startup()),
+        Ok(Request::Zypper { since }) => or_error(sources.zypper(since.as_deref())),
         Err(_) => Ok(json!({
-            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"}, {"cmd":"flows"}, {"cmd":"open"}, {"cmd":"users"}, {"cmd":"deleted"} or {"cmd":"startup"}"#
+            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"}, {"cmd":"flows"}, {"cmd":"open"}, {"cmd":"users"}, {"cmd":"deleted"}, {"cmd":"startup"} or {"cmd":"zypper"}"#
         })),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()
@@ -262,6 +272,8 @@ fn answer(line: &str, sources: &Sources) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
 
     fn sources(root: &std::path::Path) -> Sources {
@@ -272,6 +284,7 @@ mod tests {
             smart: Arc::default(),
             open_files: Mutex::default(),
             startup: Mutex::default(),
+            zypper: Mutex::default(),
         }
     }
 
@@ -476,6 +489,28 @@ mod tests {
         let nothing = json!({"items": [], "unreadable": []});
         assert_eq!(ask(r#"{"cmd":"startup"}"#), nothing);
         assert_eq!(ask(r#"{"cmd":"startup","path":"/secret","home":"/","uid":0}"#), nothing);
+    }
+
+    #[test]
+    fn zypper_takes_only_a_time_and_says_why_it_has_no_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let ask = |line: &str| -> Value { serde_json::from_str(&answer(line, &s)).unwrap() };
+        assert!(!s.status().features.contains_key("zypper"), "no zypper, nothing to say");
+        let missing = ask(r#"{"cmd":"zypper"}"#);
+        assert!(missing["error"].as_str().unwrap().contains("/var/log/zypp"));
+        std::fs::create_dir_all(root.path().join("var/log/zypp")).unwrap();
+        assert!(s.status().features["zypper"]);
+        let bad = ask(r#"{"cmd":"zypper","since":"../../etc/shadow"}"#);
+        assert!(bad["error"].as_str().unwrap().starts_with("since must be"));
+        std::fs::write(root.path().join("history"), "2026-12-01 10:00:00|install|x|1|x86_64|\n").unwrap();
+        if std::fs::metadata(root.path()).unwrap().uid() != 0 {
+            let elsewhere = ask(r#"{"cmd":"zypper","path":"/","folder":"/"}"#);
+            assert!(
+                elsewhere["error"].as_str().unwrap().contains("another user"),
+                "{elsewhere}"
+            );
+        }
     }
 
     #[test]

@@ -10,14 +10,16 @@ use super::{Action, Change, Manager, Transaction};
 
 const MAX_ROWS: usize = 20_000;
 
+// dnf5 leaves the items of a finished transaction at 'Started', so only the transaction's state tells
 pub const HISTORIES: [(&str, &str); 2] = [
     (
         "usr/lib/sysimage/libdnf5/transaction_history.sqlite",
         "SELECT t.id, t.dt_begin, coalesce(t.dt_end, t.dt_begin), a.name, n.name, r.epoch, r.version, r.release, h.name
          FROM trans t JOIN trans_item i ON i.trans_id = t.id JOIN trans_item_action a ON a.id = i.action_id
-         JOIN trans_item_state s ON s.id = i.state_id JOIN rpm r ON r.item_id = i.item_id
+         JOIN trans_state s ON s.id = t.state_id JOIN trans_item_state f ON f.id = i.state_id
+         JOIN rpm r ON r.item_id = i.item_id
          JOIN pkg_name n ON n.id = r.name_id JOIN arch h ON h.id = r.arch_id
-         WHERE s.name = 'Ok' AND t.dt_begin <= ?2 AND coalesce(t.dt_end, t.dt_begin) >= ?1
+         WHERE s.name = 'Ok' AND f.name != 'Error' AND t.dt_begin <= ?2 AND coalesce(t.dt_end, t.dt_begin) >= ?1
          ORDER BY t.id DESC, i.id LIMIT ?3",
     ),
     (

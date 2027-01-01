@@ -53,7 +53,7 @@ const facts = [
           <p class="mt-4 text-sm leading-relaxed text-muted">
             Reads only what needs root: SMART drive health, CPU package power, other users’ disk I/O and
             open files, which of their programs holds a port or a connection, network traffic of each program,
-            and what starts by itself for other users.
+            what starts by itself for other users, and zypper’s package history on openSUSE.
           </p>
           <p class="mt-auto pt-4 text-xs text-subtle">Confined by systemd, with no network of its own.</p>
         </div>

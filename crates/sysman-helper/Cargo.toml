@@ -12,7 +12,9 @@ static-libbpf = ["libbpf-rs/static", "libbpf-rs/vendored"]
 [dependencies]
 schema.workspace = true
 anyhow.workspace = true
+flate2.workspace = true
 libc.workspace = true
+lzma-rust2.workspace = true
 redact.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -24,4 +26,5 @@ libbpf-rs = { version = "0.27", default-features = false }
 libbpf-cargo = { version = "0.27", default-features = false }
 
 [dev-dependencies]
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 tempfile = "3"

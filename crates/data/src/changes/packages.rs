@@ -11,11 +11,13 @@ use jiff::tz::TimeZone;
 use journal::Entry;
 use journal::packages::{self as logs, Action, Manager, Transaction, Zypp, dnf, order};
 use journal::reader::{Fields, Filter, Seek as To};
+use schema::helper::Request;
+use schema::zypper::Answer;
 
 use super::run::{Limited, OUTPUT_LIMIT};
 use super::{Change, Changes, JournalState, Kind, PackageChange, Range, Source, Stop, Subject, Thing, When};
 use crate::desktop::data_dirs;
-use crate::logs::open_journal;
+use crate::logs::{ask_zypper, open_journal};
 use crate::systemd::Runner;
 
 pub(super) use owned::explain;
@@ -28,10 +30,19 @@ const FLATPAK_FIELDS: &[&str] = &["OPERATION", "REF", "COMMIT", "OLD_COMMIT"];
 const FLATPAK_MAX: usize = 20_000;
 const COMMIT_CHARS: usize = 12;
 
+type Ask<'a> = &'a dyn Fn(Request) -> Option<Answer>;
+
 pub(super) fn load(out: &mut Changes, range: Range, stop: &Stop) {
-    let (found, unread) = read(Path::new("/"), &Limited(*stop), range, &TimeZone::system(), &|| {
-        stop.now()
-    });
+    let helper: Ask = &|request| ask_zypper(request, stop.cancel);
+    let stopped = || stop.now();
+    let (found, unread) = read(
+        Path::new("/"),
+        &Limited(*stop),
+        helper,
+        range,
+        &TimeZone::system(),
+        &stopped,
+    );
     out.add(found);
     out.check(Subject::Packages, unread);
 }
@@ -39,6 +50,7 @@ pub(super) fn load(out: &mut Changes, range: Range, stop: &Stop) {
 fn read(
     root: &Path,
     runner: &dyn Runner,
+    helper: Ask,
     range: Range,
     tz: &TimeZone,
     stopped: &dyn Fn() -> bool,
@@ -46,6 +58,7 @@ fn read(
     let mut reading = Reading {
         root,
         runner,
+        helper,
         range,
         tz,
         stopped,
@@ -79,6 +92,7 @@ fn read(
 struct Reading<'a> {
     root: &'a Path,
     runner: &'a dyn Runner,
+    helper: Ask<'a>,
     range: Range,
     tz: &'a TimeZone,
     stopped: &'a dyn Fn() -> bool,
@@ -169,11 +183,10 @@ impl Reading<'_> {
                 Err(e) => self.unread.push(format!("dnf's history could not be read ({e})")),
             }
         }
-        let zypp = self.parts("var/log/zypp", "history");
-        if zypp.seen && !zypp.denied {
+        if let Some((answer, parts)) = self.zypper() {
             read = true;
-            let (lines, first) = logs::zypp_lines(&zypp.texts, self.tz);
-            self.begins("zypper's log", &zypp, first);
+            let (lines, first) = logs::zypp_entries(answer, self.tz);
+            self.begins("zypper's log", &parts, first);
             let range = self.range;
             let changes = lines.into_iter().filter_map(|(us, line)| match line {
                 Zypp::Change(c) => Some(from_log(&c, When::at(us), Source::ZyppLog, false)),
@@ -185,6 +198,22 @@ impl Reading<'_> {
         if !read {
             self.rpm_times();
         }
+    }
+
+    fn zypper(&mut self) -> Option<(Answer, Parts)> {
+        if logs::zypp_denied(self.root)
+            && let Some(answer) = (self.helper)(logs::zypp_request(self.range.from, self.tz))
+        {
+            self.unread.extend(answer.unread.iter().map(|why| super::clean(why)));
+            let seen = Parts {
+                seen: true,
+                ..Parts::default()
+            };
+            return Some((answer, seen));
+        }
+        let parts = self.parts("var/log/zypp", "history");
+        let read = parts.seen && !parts.denied;
+        read.then(|| (Answer::of(parts.texts.iter().flat_map(|t| t.lines())), parts))
     }
 
     fn rpm_times(&mut self) {

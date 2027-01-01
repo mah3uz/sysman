@@ -5,15 +5,17 @@ mod version;
 mod zypp;
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 use anyhow::Result;
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
+use schema::helper::Request;
+use schema::zypper::Answer;
 
 pub use version::order;
-pub use zypp::{Zypp, zypp_lines};
+pub use zypp::{Zypp, zypp_entries, zypp_request};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manager {
@@ -321,13 +323,25 @@ fn apt_change(action: Action, entry: &str) -> Option<Change> {
 
 /// Reads whichever of pacman, dpkg, apt, dnf and zypper history exist on this machine; transactions
 /// that ended before `since_us` are dropped.
-pub fn read_history(since_us: u64) -> Result<Vec<Transaction>> {
-    Ok(read_history_under(Path::new("/"), since_us, &TimeZone::system()))
+pub fn read_history(since_us: u64, ask: impl FnOnce(Request) -> Option<Answer>) -> Result<Vec<Transaction>> {
+    Ok(read_history_under(Path::new("/"), since_us, &TimeZone::system(), ask))
 }
 
 /// [`read_history`] on the system under `root`.
-pub fn read_history_under(root: &Path, since_us: u64, tz: &TimeZone) -> Vec<Transaction> {
+pub fn read_history_under(
+    root: &Path,
+    since_us: u64,
+    tz: &TimeZone,
+    ask: impl FnOnce(Request) -> Option<Answer>,
+) -> Vec<Transaction> {
     let mut all = read_history_in(&root.join("var/log"), since_us, tz);
+    if zypp_denied(root)
+        && let Some(answer) = ask(zypp_request(since_us, tz))
+    {
+        all.extend(zypp::transactions(zypp_entries(answer, tz).0));
+        all.retain(|t| t.end_us >= since_us);
+        all.sort_by_key(|t| t.start_us);
+    }
     // an image's databases tell how the image was built, not what changed on this computer
     if root.join("run/ostree-booted").exists() {
         return all;
@@ -347,6 +361,11 @@ pub fn read_history_under(root: &Path, since_us: u64, tz: &TimeZone) -> Vec<Tran
     all.retain(|t| t.end_us >= since_us);
     all.sort_by_key(|t| t.start_us);
     all
+}
+
+/// Whether zypper's history under `root` is closed to this user, which reading it leaves unsaid.
+pub fn zypp_denied(root: &Path) -> bool {
+    fs::File::open(root.join("var/log/zypp/history")).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// The text logs under `log_dir`, with dpkg, apt and zypper times read in `tz`.
@@ -624,6 +643,23 @@ Install: cut:amd64 (1.0), tail:amd6";
         fs::write(dir.path().join("pacman.log"), PACMAN).unwrap();
         let txs = read_history_in(dir.path(), 0, &tz(0));
         assert_eq!(txs.len(), 3);
+    }
+
+    #[test]
+    fn a_zypper_history_closed_to_this_user_is_told_from_one_that_is_not_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!zypp_denied(dir.path()));
+        let zypp = dir.path().join("var/log/zypp");
+        fs::create_dir_all(&zypp).unwrap();
+        fs::write(zypp.join("history"), "").unwrap();
+        assert!(!zypp_denied(dir.path()));
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+        // root may open it all the same
+        let closed = fs::read_dir(&zypp).is_err();
+        let denied = zypp_denied(dir.path());
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(denied, closed);
     }
 
     #[test]

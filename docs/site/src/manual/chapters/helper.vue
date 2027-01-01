@@ -16,6 +16,7 @@ import Topic from '../Topic.vue'
       <li>How much each program sends and receives, and connections too short to be seen otherwise.</li>
       <li>For programs of other users: what they read and write on disk, which files they have open, and which one holds a port or a connection.</li>
       <li>What starts by itself for other users.</li>
+      <li>On openSUSE, which packages were installed, updated and removed (zypper’s history).</li>
     </ul>
   </Topic>
 

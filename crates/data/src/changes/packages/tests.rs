@@ -60,7 +60,7 @@ fn written_at(path: &Path, when: &str) {
 }
 
 fn read_in(root: &Path, runner: &dyn Runner, range: Range) -> (Vec<Change>, Vec<String>) {
-    read(root, runner, range, &Offset::UTC.to_time_zone(), &|| false)
+    read(root, runner, &|_| None, range, &Offset::UTC.to_time_zone(), &|| false)
 }
 
 type Short<'a> = (PackageChange, &'a str, Option<&'a str>, Option<&'a str>);
@@ -340,6 +340,52 @@ fn a_zypper_log_only_root_may_read_leaves_the_rpm_database_and_says_what_that_la
 }
 
 #[test]
+fn a_closed_zypper_log_is_asked_of_the_helper_and_then_nothing_is_lacking() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "usr/lib/sysimage/rpm/rpmdb.sqlite", "db");
+    put(dir.path(), "var/log/zypp/history", "");
+    let zypp = dir.path().join("var/log/zypp");
+    let asked = std::cell::RefCell::new(Vec::new());
+    let helper = |request| {
+        asked.borrow_mut().push(request);
+        let mut answer = Answer::of(ZYPP.lines());
+        answer.unread.push("/var/log/zypp/history-1.xz: damaged".into());
+        Some(answer)
+    };
+    let read_it = || {
+        let range = march("02T00:00", "04T00:00");
+        read(
+            dir.path(),
+            &Fake(none),
+            &helper,
+            range,
+            &Offset::UTC.to_time_zone(),
+            &|| false,
+        )
+    };
+    read_it();
+    assert_eq!(*asked.borrow(), [], "its own user may read it");
+    fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = logs::zypp_denied(dir.path());
+    let (found, unread) = read_it();
+    fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+    // root may open it all the same
+    if !closed {
+        return;
+    }
+    let since = Some("2026-03-01 00:00:00".into());
+    assert_eq!(*asked.borrow(), [Request::Zypper { since }], "a day earlier");
+    assert_eq!(
+        short(&found)[..2],
+        [
+            (Upgraded, "Mesa", Some("24.1-1.1"), Some("24.2-1.1")),
+            (Downgraded, "bluez", Some("5.71-1.1"), Some("5.70-1.1")),
+        ]
+    );
+    assert_eq!(unread, ["/var/log/zypp/history-1.xz: damaged"]);
+}
+
+#[test]
 fn an_rpm_that_fails_or_is_missing_is_said() {
     let dir = tempfile::tempdir().unwrap();
     put(dir.path(), "var/lib/rpm/Packages", "db");
@@ -426,17 +472,20 @@ pub(crate) fn dnf5(root: &Path) {
                  (5, 'Remove'), (6, 'Replaced'), (7, 'Reason Change');
              CREATE TABLE trans_item_state (id INTEGER PRIMARY KEY, name TEXT);
              INSERT INTO trans_item_state VALUES (1, 'Started'), (2, 'Ok'), (3, 'Error');
+             CREATE TABLE trans_state (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO trans_state VALUES (1, 'Started'), (2, 'Ok'), (3, 'Error');
              CREATE TABLE pkg_name (id INTEGER PRIMARY KEY, name TEXT);
-             INSERT INTO pkg_name VALUES (1, 'pipewire'), (2, 'user-pick'), (3, 'gone'), (4, 'interrupted');
+             INSERT INTO pkg_name VALUES (1, 'pipewire'), (2, 'user-pick'), (3, 'gone'), (4, 'failed-item'),
+                 (5, 'failed-run');
              CREATE TABLE arch (id INTEGER PRIMARY KEY, name TEXT);
              INSERT INTO arch VALUES (1, 'x86_64'), (2, 'noarch');
              CREATE TABLE rpm (item_id INTEGER, name_id INTEGER, epoch INTEGER, version TEXT, release TEXT,
                  arch_id INTEGER);
-             INSERT INTO trans VALUES (1, 100, 101, 2), (2, {t}, {t} + 5, 2);
+             INSERT INTO trans VALUES (1, 100, 101, 2), (2, {t}, {t} + 5, 2), (3, {t} + 100, {t} + 105, 3);
              INSERT INTO rpm VALUES (1, 1, 0, '1.4', '1', 2), (2, 1, 0, '1.2', '1', 1), (3, 2, 0, '1', '1', 1),
-                 (4, 3, 0, '1', '1', 1), (5, 4, 0, '1', '1', 1);
-             INSERT INTO trans_item (trans_id, item_id, action_id, state_id) VALUES (2, 1, 6, 2), (2, 2, 3, 2),
-                 (2, 3, 7, 2), (2, 4, 5, 2), (2, 5, 1, 1);"
+                 (4, 3, 0, '1', '1', 1), (5, 4, 0, '1', '1', 1), (6, 5, 0, '1', '1', 1);
+             INSERT INTO trans_item (trans_id, item_id, action_id, state_id) VALUES (2, 1, 6, 1), (2, 2, 3, 1),
+                 (2, 3, 7, 1), (2, 4, 5, 1), (2, 5, 1, 3), (3, 6, 1, 1);"
         ))
         .unwrap();
 }
@@ -453,7 +502,7 @@ fn dnf5_history_is_read_from_its_own_tables() {
             (Removed, "gone", Some("1-1"), None),
             (Downgraded, "pipewire", Some("1.4-1"), Some("1.2-1")),
         ],
-        "marking a package as wanted, or one that was never finished, is no change"
+        "marking a package as wanted, or one that failed, is no change"
     );
     assert_eq!(unread, Vec::<String>::new());
 }

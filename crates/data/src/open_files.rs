@@ -344,7 +344,7 @@ fn run<T: Send + 'static>(cancel: &Cancel, work: impl FnOnce(Stop) -> T + Send +
     }
 }
 
-pub(super) fn ask<T: DeserializeOwned>(socket: &Path, request: &Request, cancel: &Cancel) -> Result<T, String> {
+pub(super) fn ask<T: DeserializeOwned>(socket: &Path, request: &Request, cancel: &AtomicBool) -> Result<T, String> {
     let deadline = Instant::now() + HELPER_TIMEOUT;
     let mut stream = crate::socket::connect(socket, HELPER_TIMEOUT).map_err(|e| match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => "The privileged helper is not running".to_string(),

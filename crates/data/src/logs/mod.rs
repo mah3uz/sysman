@@ -16,12 +16,17 @@ pub mod similar;
 pub mod time;
 mod walk;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
-use journal::packages::dnf;
+use journal::packages::{self, dnf};
 use journal::reader::{self, Access, Backend, Journal};
+use schema::helper::{self, Request, SOCKET};
+use schema::zypper::Answer;
+
+use crate::open_files::ask;
 
 pub use accounts::{People, group_name, is_user, user_id, user_name};
 pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
@@ -53,7 +58,7 @@ pub struct Status {
     pub no_journal: bool,
     /// systemd-coredump records crashes in the journal; without it a crash leaves no entry to find.
     pub crash_reports: bool,
-    /// A package manager whose history is not read, when no history that is read was found.
+    /// Why there is no package history, when no history that is read was found.
     pub unread_packages: Option<&'static str>,
 }
 
@@ -67,7 +72,7 @@ pub fn status() -> Status {
             .iter()
             .any(|d| Path::new(d).is_dir()),
         crash_reports: crash_reports(),
-        unread_packages: unread_packages(),
+        unread_packages: unread_packages(Path::new("/")),
     };
     #[cfg(debug_assertions)]
     {
@@ -75,7 +80,11 @@ pub fn status() -> Status {
         s.no_journal |= var("JOURNAL").as_deref() == Some("none");
         s.crash_reports &= var("COREDUMP").as_deref() != Some("missing");
         if let Some(p) = var("PACKAGES") {
-            s.unread_packages = Some(if p == "zypper" { "zypper" } else { "dnf" });
+            s.unread_packages = Some(if p == "zypper" {
+                ZYPPER_CLOSED
+            } else {
+                "Package history from dnf isn't read yet"
+            });
         }
     }
     s
@@ -130,20 +139,49 @@ fn crash_reports() -> bool {
     on_path && piped
 }
 
-fn unread_packages() -> Option<&'static str> {
-    let read = ["/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log"];
-    let rpm = dnf::HISTORIES.map(|(path, _)| Path::new("/").join(path));
+pub const ZYPPER_CLOSED: &str =
+    "zypper's history can only be read by an administrator, or by the privileged helper when it is on.";
+
+pub fn zypper_closed() -> Option<&'static str> {
+    closed_zypper(Path::new("/"))
+}
+
+fn closed_zypper(root: &Path) -> Option<&'static str> {
+    let helps = || {
+        let status = ask(&socket(root), &Request::Status, &AtomicBool::new(false));
+        status.is_ok_and(|s: helper::Status| s.features.get("zypper") == Some(&true))
+    };
+    (packages::zypp_denied(root) && !helps()).then_some(ZYPPER_CLOSED)
+}
+
+pub(crate) fn ask_zypper(request: Request, cancel: &AtomicBool) -> Option<Answer> {
+    ask(Path::new(SOCKET), &request, cancel).ok()
+}
+
+fn socket(root: &Path) -> PathBuf {
+    root.join(SOCKET.trim_start_matches('/'))
+}
+
+fn unread_packages(root: &Path) -> Option<&'static str> {
+    if packages::zypp_denied(root) {
+        return closed_zypper(root);
+    }
+    let read = ["var/log/pacman.log", "var/log/dpkg.log", "var/log/apt/history.log"];
+    let rpm = dnf::HISTORIES.map(|(path, _)| root.join(path));
     let opens = |p: &Path| std::fs::File::open(p).is_ok();
-    if read.iter().any(|p| Path::new(p).exists())
+    if read.iter().any(|p| root.join(p).exists())
         || rpm.iter().any(|p| opens(p))
-        || opens(Path::new("/var/log/zypp/history"))
+        || opens(&root.join("var/log/zypp/history"))
     {
         return None;
     }
-    [("dnf", "/usr/bin/dnf"), ("zypper", "/usr/bin/zypper")]
-        .into_iter()
-        .find(|(_, bin)| Path::new(bin).exists())
-        .map(|(name, _)| name)
+    [
+        ("usr/bin/dnf", "Package history from dnf isn't read yet"),
+        ("usr/bin/zypper", "Package history from zypper isn't read yet"),
+    ]
+    .into_iter()
+    .find(|(bin, _)| root.join(bin).exists())
+    .map(|(_, why)| why)
 }
 
 /// Owns the current scan and search so a new one cancels the old.
@@ -203,3 +241,59 @@ impl Drop for Logs {
 
 #[cfg(test)]
 mod real;
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn a_closed_zypper_history_is_said_to_need_an_administrator() {
+        let dir = tempfile::tempdir().unwrap();
+        let zypp = dir.path().join("var/log/zypp");
+        fs::create_dir_all(&zypp).unwrap();
+        fs::write(zypp.join("history"), "").unwrap();
+        assert_eq!(unread_packages(dir.path()), None);
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+        // root may open it all the same
+        let closed = fs::read_dir(&zypp).is_err();
+        let said = unread_packages(dir.path());
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(said, closed.then_some(ZYPPER_CLOSED));
+    }
+
+    #[test]
+    fn a_closed_zypper_history_is_not_said_to_be_closed_when_the_helper_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let zypp = dir.path().join("var/log/zypp");
+        fs::create_dir_all(&zypp).unwrap();
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = packages::zypp_denied(dir.path());
+        let socket = socket(dir.path());
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let replies = [
+            r#"{"version": "1", "features": {"zypper": true}}"#,
+            r#"{"version": "1", "features": {"zypper": false}}"#,
+            r#"{"version": "0.3.0", "features": {"rapl": true}}"#,
+        ];
+        std::thread::spawn(move || {
+            for (reply, stream) in replies.iter().zip(listener.incoming().flatten()) {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert_eq!(line, "{\"cmd\":\"status\"}\n");
+                writeln!(&stream, "{reply}").unwrap();
+            }
+        });
+        let said = [(); 3].map(|()| unread_packages(dir.path()));
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+        // root may open it all the same
+        if closed {
+            assert_eq!(said, [None, Some(ZYPPER_CLOSED), Some(ZYPPER_CLOSED)]);
+        }
+    }
+}

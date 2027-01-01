@@ -167,7 +167,12 @@ impl<'a> Files<'a> {
         self.content(look(dir.fd.as_fd(), name, true)?, dir.of_admin, uid)
     }
 
-    fn content(&self, fd: OwnedFd, of_admin: bool, uid: u32) -> Result<Text, Refused> {
+    /// A regular file for a reader that has its own limits.
+    pub fn open(&self, dir: &Dir, name: &Path, uid: u32) -> Result<(File, Stat), Refused> {
+        self.regular(look(dir.fd.as_fd(), name, true)?, dir.of_admin, uid)
+    }
+
+    fn regular(&self, fd: OwnedFd, of_admin: bool, uid: u32) -> Result<(File, Stat), Refused> {
         let stat = fstat(&fd)?;
         match kind(&stat) {
             FileType::RegularFile => {}
@@ -178,8 +183,12 @@ impl<'a> Files<'a> {
         if !self.serves(&stat, of_admin, uid) {
             return Err(Refused::Foreign);
         }
+        Ok((File::from(rustix::fs::open(itself(&fd), OPEN, Mode::empty())?), stat))
+    }
+
+    fn content(&self, fd: OwnedFd, of_admin: bool, uid: u32) -> Result<Text, Refused> {
+        let (file, stat) = self.regular(fd, of_admin, uid)?;
         let mut bytes = Vec::new();
-        let file = File::from(rustix::fs::open(itself(&fd), OPEN, Mode::empty())?);
         let read = file.take(MAX_FILE + 1).read_to_end(&mut bytes);
         read.map_err(|e| Errno::from_io_error(&e).map_or(Refused::Os(Errno::IO), Refused::from))?;
         if bytes.len() as u64 > MAX_FILE {
@@ -218,6 +227,13 @@ impl<'a> Files<'a> {
         look(dir.fd.as_fd(), name, true)
             .and_then(|fd| fstat(&fd))
             .is_ok_and(|s| kind(&s) == FileType::RegularFile)
+    }
+
+    /// 0 for what is not there any more.
+    pub fn changed(&self, dir: &Dir, name: &Path) -> i64 {
+        look(dir.fd.as_fd(), name, true)
+            .and_then(|fd| fstat(&fd))
+            .map_or(0, |s| s.st_mtime)
     }
 
     /// A user can hard link root's private file into their home, so root's files count only when that user could read them.
