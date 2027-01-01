@@ -25,7 +25,7 @@ use crate::ui::widgets::permission::{note, notice};
 use crate::ui::widgets::prose::{self, Kind};
 use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};
 use crate::ui::widgets::state::{spinner, to_copy};
-use crate::ui::widgets::text::{body, body_said, caption_said, footnote_said};
+use crate::ui::widgets::text::{body_said, body_to_select, caption_said, footnote_to_select, is_selecting};
 
 const FIELD_RADIUS: gpui::Rems = rem_px(8.);
 const MOST_ROWS: usize = 8;
@@ -38,7 +38,7 @@ pub(super) fn first_sent(name: &str) -> String {
 }
 
 fn one_line(text: &str, cx: &App) -> Div {
-    body(text.to_owned(), cx).min_w_0().truncate()
+    body_to_select(text.to_owned(), cx).min_w_0().truncate()
 }
 
 struct Sent {
@@ -92,7 +92,7 @@ impl Help {
             }
             Body::Found(answer) => {
                 let text = looked_again(answer);
-                let label = body_said(text.clone(), cx).min_w_0();
+                let label = body_to_select(text.clone(), cx).min_w_0();
                 self.quiet(Open::Item(key), Some(IconName::Search), label, text, false, cx)
             }
             Body::Sent { .. } => {
@@ -215,7 +215,11 @@ impl Help {
             .rounded(t.sub_radius)
             .cursor_pointer()
             .hover(|d| d.text_color(t.text).bg(t.wash.opacity(0.04)))
-            .on_click(cx.listener(move |this, _, _, cx| this.turn(key, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !is_selecting(window, cx) {
+                    this.turn(key, cx);
+                }
+            }));
         ring(line, t.blue).test_support().into_any_element()
     }
 
@@ -311,7 +315,9 @@ impl Help {
     fn last_words(&self, told: &Notice, name: &str, open: Open, cx: &Context<Self>) -> Option<AnyElement> {
         let said = told.details.clone()?;
         let line = self.opener(open, format!("What {name} said"), cx);
-        let text = div().font_family(theme(cx).mono.clone()).child(footnote_said(said, cx));
+        let text = div()
+            .font_family(theme(cx).mono.clone())
+            .child(footnote_to_select(said, cx));
         let text = self.is_opened(open).then(|| facts_card(cx).child(text));
         let all = div().flex().flex_col().gap(rem_px(8.)).child(line).children(text);
         Some(all.into_any_element())
@@ -448,7 +454,7 @@ impl Help {
                 .gap(rem_px(6.))
                 .child(dot(t.green, 6.))
                 .child(card)
-                .child(footnote_said(what, cx).text_color(t.text))
+                .child(footnote_to_select(what, cx).text_color(t.text))
                 .children(
                     used.filter(|_| !elsewhere)
                         .map(|used| caption_said(used, cx).font_features(t.numbers.clone())),

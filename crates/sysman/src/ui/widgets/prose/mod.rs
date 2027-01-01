@@ -8,9 +8,9 @@ mod safe;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, div, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, ElementId, Entity, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, px,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_base::text::{MarkdownExtensions, TextView, TextViewDefaults, TextViewState, TextViewStyle};
@@ -98,40 +98,74 @@ fn within(id: impl Into<ElementId>, draw: impl FnOnce(&mut Window, &mut App) -> 
 
 /// Kept as long as it is in sight, so that only a text that changed is read again and a selection stays.
 struct Held {
+    /// As it was given, without the ends that are drawn for what is open.
+    given: String,
     text: String,
     view: Entity<TextViewState>,
+    pressed: bool,
+    /// More was given, which would take a selection away.
+    waits: bool,
+    _selection: Subscription,
 }
 
-fn held(
-    id: impl Into<ElementId>,
-    open: Option<Kind>,
-    text: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<TextViewState> {
-    let held = window.use_keyed_state(id, cx, |_, cx| Held {
-        text: String::new(),
-        view: cx.new(|cx| TextViewState::markdown("", cx)),
-    });
-    let view = held.read(cx).view.clone();
-    let selected = !view.read(cx).selected_text().is_empty();
-    let text = match open {
-        // the ends that are added for now would take the selection with them as more comes
-        Some(kind) if !selected => safe::without_tags(&growing::settled(kind, text)),
-        Some(_) => safe::without_tags(text),
-        None => text.to_owned(),
-    };
-    if held.read(cx).text != text {
-        held.update(cx, |held, cx| {
-            view.update(cx, |view, cx| match text.strip_prefix(&*held.text) {
-                // only this way a selection outlives it
-                Some(more) if selected => view.push_str(more, cx),
-                _ => view.set_text(&text, cx),
-            });
-            held.text = text;
-        });
+impl Held {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let view = cx.new(|cx| TextViewState::markdown("", cx));
+        let _selection = cx.observe(&view, |this, _, cx| this.go_on(cx));
+        Self {
+            given: String::new(),
+            text: String::new(),
+            view,
+            pressed: false,
+            waits: false,
+            _selection,
+        }
     }
-    view
+
+    fn is_selected(&self, cx: &App) -> bool {
+        self.pressed || !self.view.read(cx).selected_text().is_empty()
+    }
+
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        if self.waits && !self.is_selected(cx) {
+            self.waits = false;
+            cx.notify();
+        }
+    }
+
+    fn give(&mut self, given: &str, open: Option<Kind>, markdown: bool, cx: &mut Context<Self>) {
+        let drawn = |text: &str| {
+            if markdown {
+                safe::without_tags(text)
+            } else {
+                text.to_owned()
+            }
+        };
+        let settled = open.map_or_else(|| given.to_owned(), |kind| growing::settled(kind, given));
+        let text = drawn(&settled);
+        if self.text == text {
+            self.given = given.to_owned();
+            return;
+        }
+        if self.is_selected(cx) && given.starts_with(&self.given) {
+            match text.strip_prefix(&*self.text) {
+                Some(more) if settled.trim_end() == given.trim_end() => {
+                    self.view.update(cx, |view, cx| view.push_str(more, cx));
+                }
+                _ => {
+                    self.waits = true;
+                    return;
+                }
+            }
+        } else {
+            self.view.update(cx, |view, cx| view.set_text(&text, cx));
+        }
+        (self.given, self.text, self.waits) = (given.to_owned(), text, false);
+    }
+}
+
+fn held(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Entity<Held> {
+    window.use_keyed_state(id, cx, |_, cx| Held::new(cx))
 }
 
 fn read(view: &Entity<TextViewState>, cx: &App) -> String {
@@ -168,16 +202,28 @@ fn sentence(cx: &App) -> Div {
 }
 
 fn markdown(open: Option<Kind>, text: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let view = match open {
-        Some(_) => held("prose", open, text, window, cx),
-        None => held("prose", None, &safe::without_tags(text), window, cx),
+    let held = held("prose", window, cx);
+    held.update(cx, |held, cx| held.give(text, open, true, cx));
+    let view = held.read(cx).view.clone();
+    let press = |pressed| {
+        let held = held.clone();
+        move |_: &mut Window, cx: &mut App| {
+            held.update(cx, |held, cx| {
+                held.pressed = pressed;
+                held.go_on(cx);
+            })
+        }
     };
+    let (down, up, out) = (press(true), press(false), press(false));
     sentence(cx)
         .id("said")
         .role(Role::Label)
         .aria_value(read(&view, cx))
         .child(drawn(&view))
         .test_support()
+        .capture_any_mouse_down(move |_, window, cx| down(window, cx))
+        .capture_any_mouse_up(move |_, window, cx| up(window, cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| out(window, cx))
         .into_any_element()
 }
 
@@ -250,9 +296,14 @@ fn alerted(alert: Alert, open: bool, text: &str, window: &mut Window, cx: &mut A
         )
 }
 
-fn fenced(lang: &str, text: &str) -> String {
+/// Longer than any in `text`, so that nothing in it ends the block.
+pub fn fence_of(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
+    "`".repeat(longest.max(2) + 1)
+}
+
+fn fenced(lang: &str, text: &str) -> String {
+    let fence = fence_of(text);
     // without an end, so that more of it can follow
     format!("{fence}{lang}\n{text}")
 }
@@ -261,7 +312,9 @@ const WORDS: &str = "words";
 
 /// Exactly the text: nothing in it is a mark, a link or a picture.
 fn bare(lang: &str, text: &str, window: &mut Window, cx: &mut App) -> TextView {
-    let view = held("bare", None, &fenced(lang, text), window, cx);
+    let held = held("bare", window, cx);
+    held.update(cx, |held, cx| held.give(&fenced(lang, text), None, false, cx));
+    let view = held.read(cx).view.clone();
     TextView::new(&view)
         .selectable(true)
         .style(drawn_style(theme(cx), lang))

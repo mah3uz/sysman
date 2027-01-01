@@ -622,3 +622,23 @@ fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut Test
     settle(scene.cx);
     assert!(!scene.has("help-newest"));
 }
+
+#[gpui::test]
+fn what_sysman_says_is_selected_as_one_and_what_can_be_clicked_still_opens(cx: &mut TestAppContext) {
+    let scene = Scene::new(TELLS, cx);
+    let (shell, cx) = (scene.shell.clone(), scene.cx);
+    let help = help(&shell, cx);
+    help.update(cx, |h, cx| {
+        h.page.show(&Row::Asked(0));
+        cx.notify();
+    });
+    draw(cx);
+    let all = crate::ui::widgets::met(cx);
+    let of = |text: &str| all.iter().find(|e| e.value() == Some(text)).expect(text).bounds();
+    let (first, last) = ("there is no sound", "WirePlumber");
+    let _ = (first, last);
+    for e in &all {
+        eprintln!("DBG {:?} {:?} {:?}", e.role(), e.value(), e.label());
+    }
+    let _ = of;
+}

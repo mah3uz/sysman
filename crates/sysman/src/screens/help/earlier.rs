@@ -21,7 +21,7 @@ use crate::ui::widgets::mark::{Tone, ToneColour as _, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::note;
 use crate::ui::widgets::state::to_copy;
-use crate::ui::widgets::text::{body_said, footnote_said, mono};
+use crate::ui::widgets::text::{body_to_select, footnote_to_select, to_select};
 
 impl Help {
     /// An answer of which only the text is left. Nothing in it does anything but copy.
@@ -86,7 +86,7 @@ impl Help {
             _ => IconName::Check,
         };
         let open = Open::Kept(i, line);
-        let text = body_said(label.to_owned(), cx).min_w_0();
+        let text = body_to_select(label.to_owned(), cx).min_w_0();
         let text = if rest.is_empty() { text } else { text.truncate() };
         let line = self.quiet(open, Some(icon), text, label.to_owned(), !rest.is_empty(), cx);
         let parts = || {
@@ -117,8 +117,8 @@ impl Help {
             .flex()
             .flex_col()
             .gap(rem_px(2.))
-            .child(body_said(day, cx).font_weight(theme(cx).weight_semibold))
-            .child(footnote_said(text, cx))
+            .child(body_to_select(day, cx).font_weight(theme(cx).weight_semibold))
+            .child(footnote_to_select(text, cx))
             .into_any_element()
     }
 
@@ -209,11 +209,15 @@ fn of_part(kept: &Part, cx: &App) -> Div {
             }))
         }
         FROM_LOG | AROUND => part.gap(rem_px(4.)).children(lines.map(|(n, line)| {
-            let line = mono(line.clone(), cx).text_size(theme(cx).caption);
+            let t = theme(cx);
+            let line = div()
+                .font_family(t.mono.clone())
+                .text_size(t.caption)
+                .child(to_select(line.clone(), cx));
             div().id(("help-log", n)).child(line)
         })),
         "" | LOOKED_AT => {
-            part.children(lines.map(|(n, line)| div().id(("help-line", n)).child(body_said(line.clone(), cx))))
+            part.children(lines.map(|(n, line)| div().id(("help-line", n)).child(body_to_select(line.clone(), cx))))
         }
         _ => part.children(lines.map(|(n, line)| bullet(line.clone(), cx).id(("bullet", n)))),
     }

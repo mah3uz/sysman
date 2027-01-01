@@ -28,12 +28,12 @@ use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::chain::{Part, chain};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::fold::fold;
-use crate::ui::widgets::inspector::{action, actions, fact, facts_card, outcome};
+use crate::ui::widgets::inspector::{action, actions, fact_to_select, facts_card, outcome};
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};
-use crate::ui::widgets::text::{body_said, caption_said, footnote_said};
+use crate::ui::widgets::text::{body_to_select, caption_said, footnote_to_select, is_selecting};
 
 const FACT_LABEL: f32 = 11.75 * BODY;
 pub(super) const WHY: &str = "Why sysman thinks so";
@@ -64,7 +64,7 @@ fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
         .items_center()
         .gap(rem_px(8.))
         .child(spinner(cx))
-        .child(footnote_said(text, cx).min_w_0())
+        .child(footnote_to_select(text, cx).min_w_0())
 }
 
 pub(super) fn command_row(first: bool, says: &str, text: &str, cx: &App) -> Div {
@@ -203,7 +203,7 @@ impl Help {
                     .flex_wrap()
                     .items_center()
                     .gap_x(rem_px(8.))
-                    .child(body_said(text, cx).min_w_0())
+                    .child(body_to_select(text, cx).min_w_0())
                     .children(sure.map(|sure| caption_said(sure, cx).flex_shrink_0()))
                     .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0().ml_0()),
             )
@@ -276,7 +276,7 @@ impl Help {
     fn tries(&self, i: usize, c: &Cause, cx: &mut Context<Self>) -> Div {
         let tries: Vec<&Try> = c.tries.iter().filter(|t| !matches!(t, Try::Look { .. })).collect();
         let none = tries.is_empty().then(|| {
-            footnote_said(
+            footnote_to_select(
                 "sysman knows nothing safe to try here. Details has more to look at.",
                 cx,
             )
@@ -371,7 +371,7 @@ impl Help {
             detail,
         } = question::said(answer);
         let done = answer.reading.is_empty();
-        let looked = looked(answer).map(|text| part(LOOKED_AT, cx).child(body_said(text, cx)));
+        let looked = looked(answer).map(|text| part(LOOKED_AT, cx).child(body_to_select(text, cx)));
         let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
         let tries = match &answer.outcome {
             _ if !done => None,
@@ -384,7 +384,7 @@ impl Help {
                 d.child(
                     facts_card(cx).children(answer.looked_at.iter().enumerate().map(|(n, l)| {
                         let (tab, link) = screen(&l.thing, &l.label);
-                        fact(l.label.clone(), l.state.clone(), FACT_LABEL * 2., cx)
+                        fact_to_select(l.label.clone(), l.state.clone(), FACT_LABEL * 2., cx)
                             .id(("help-looked", n))
                             .role(Role::Button)
                             .aria_label(format!("{}: {}", l.label, l.state))
@@ -397,7 +397,7 @@ impl Help {
         });
         frame(cx)
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
-            .when(!detail.is_empty(), |d| d.child(body_said(detail, cx)))
+            .when(!detail.is_empty(), |d| d.child(body_to_select(detail, cx)))
             .children(bullets(SEES, &answer.about, cx))
             .children(around(&answer.beside, cx))
             .children(looked.filter(|_| done && !unknown))
@@ -467,8 +467,8 @@ pub(super) fn next(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(body_said(title, cx).font_weight(t.weight_medium))
-                .child(footnote_said(note, cx)),
+                .child(body_to_select(title, cx).font_weight(t.weight_medium))
+                .child(footnote_to_select(note, cx)),
         )
         .child(button)
 }
@@ -562,7 +562,11 @@ fn opens_log(id: (&'static str, usize), name: String, line: Div, link: Link, cx:
             .aria_label(name)
             .cursor_pointer()
             .hover(|d| d.bg(theme(cx).card_hover))
-            .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, link.clone(), cx)),
+            .on_click(move |_, window, cx| {
+                if !is_selecting(window, cx) {
+                    navigate(Tab::Logs, View::Main, link.clone(), cx);
+                }
+            }),
     )
 }
 
@@ -618,7 +622,7 @@ fn details(c: &Cause, cx: &App) -> Div {
                     let at = e.at_us.map_or_else(String::new, |us| format!(" ({})", when(us, now)));
                     let value = format!("{}{at}", e.text);
                     let name = format!("{}: {value}", e.source.title());
-                    fact(e.source.title(), value, FACT_LABEL, cx)
+                    fact_to_select(e.source.title(), value, FACT_LABEL, cx)
                         .id(("help-read", n))
                         .role(Role::Label)
                         .aria_value(name)

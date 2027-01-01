@@ -4,10 +4,11 @@ use std::thread;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use gpui::{App, AppContext, Context, Task};
+use gpui::{App, AppContext, ClipboardItem, Context, Task};
 
 use super::asking::Asking;
 use super::assistant::{Assistant, Offer, Talking};
+use super::so_far;
 use super::tray::Tray;
 use crate::data::asks::{self, Head, Saved, Talk};
 use crate::data::logs::now_us;
@@ -257,6 +258,34 @@ impl Assistant {
         }
         let aside = self.aside.iter_mut().find(|a| a.talk.id() == Some(id))?;
         Some((&mut aside.talk, aside.talking.as_mut()))
+    }
+
+    /// The whole conversation as Markdown, from what is kept of it and not from what is drawn.
+    pub fn copy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some((talk, talking)) = self.conversation(id) {
+            talk.write_down(talking);
+            if let Some(kept) = &talk.kept {
+                let text = so_far::markdown(&kept.title(), &kept.asks);
+                return cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        }
+        let id = id.to_owned();
+        let read = cx.background_spawn(async move { asks::read(&id) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| match read {
+                Ok(talk) => {
+                    let text = so_far::markdown(&talk.title(), &talk.asks);
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                Err(why) => {
+                    this.trouble = Some(why);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Soon, with all that is in it by then. Does nothing when there is nothing new.

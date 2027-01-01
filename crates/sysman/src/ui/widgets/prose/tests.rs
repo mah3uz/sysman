@@ -9,6 +9,15 @@ use crate::ui::widgets::met;
 
 struct Page(String);
 
+/// A text whose end is still being written.
+struct Written(String);
+
+impl Render for Written {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(open_block("it", Kind::Text, self.0.clone()))
+    }
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let all = blocks(&self.0).into_iter().enumerate();
@@ -18,13 +27,17 @@ impl Render for Page {
 }
 
 fn page<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<Page>, &'a mut VisualTestContext) {
+    shown(Page(text.to_owned()), cx)
+}
+
+fn shown<V: Render>(view: V, cx: &mut TestAppContext) -> (Entity<V>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::ui::theme::install(Appearance::Dark, TextSize::default(), cx);
     });
     let mut page = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|_| Page(text.to_owned()));
+        let view = cx.new(|_| view);
         page = Some(view.clone());
         gpui_component::Root::new(view, window, cx)
     });
@@ -143,4 +156,47 @@ fn a_selection_reaches_over_blocks_and_outlives_what_comes(cx: &mut TestAppConte
         cx.notify();
     });
     assert!(selected(cx).contains("The last"), "it is gone once more is written");
+}
+
+#[gpui::test]
+fn what_is_selected_while_it_is_written_stays_when_a_mark_closes(cx: &mut TestAppContext) {
+    let (view, cx) = shown(Written("It runs **bef".into()), cx);
+    let write = |more: &str, cx: &mut VisualTestContext| {
+        view.update(cx, |page, cx| {
+            page.0.push_str(more);
+            cx.notify();
+        });
+        met(cx);
+    };
+    let text = met(cx)
+        .into_iter()
+        .find(|e| e.role() == Some(Role::Label))
+        .unwrap()
+        .bounds();
+    let from = text.origin + gpui::point(px(1.), px(8.));
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(from, left, none);
+    write("or", cx);
+    cx.simulate_mouse_move(from + gpui::point(px(300.), px(0.)), left, none);
+    met(cx);
+    cx.simulate_mouse_up(from + gpui::point(px(300.), px(0.)), left, none);
+    met(cx);
+    let selected = cx.update(TextSelection::selected_text);
+    assert!(selected.starts_with("It runs bef"), "{selected:?}");
+    write("e** you", cx);
+    write(" go `on", cx);
+    write("` here.", cx);
+    assert_eq!(
+        cx.update(TextSelection::selected_text),
+        selected,
+        "nothing took it away"
+    );
+    cx.update(TextSelection::clear);
+    met(cx);
+    met(cx);
+    assert_eq!(
+        read_out(cx),
+        "It runs before you go on here.",
+        "the rest comes by itself"
+    );
 }

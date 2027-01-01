@@ -11,7 +11,7 @@ use crate::ui::widgets::answer::headline;
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::callout::tinted;
 use crate::ui::widgets::inspector::facts_card;
-use crate::ui::widgets::text::{body_said, caption_said, footnote_said, said};
+use crate::ui::widgets::text::{body_to_select, caption_said, footnote_to_select, said};
 
 /// Something that waits for an answer; callers add what it is and then the [`answers`].
 pub fn permission(
@@ -43,7 +43,7 @@ pub fn words(who: impl Into<SharedString>, text: impl Into<SharedString>, cx: &A
         .border_l_2()
         .border_color(t.blue.opacity(0.6))
         .child(caption_said(who, cx))
-        .child(body_said(text, cx))
+        .child(body_to_select(text, cx))
 }
 
 /// A box that holds exactly what is meant; `copy` is the text for its button.
@@ -84,7 +84,7 @@ pub fn note(icon: IconName, tint: Option<Hsla>, text: impl Into<SharedString>, c
                 .text_color(tint.map_or(t.text_secondary, |tint| t.ink(tint))),
         )
         .child(
-            footnote_said(text, cx)
+            footnote_to_select(text, cx)
                 .flex_1()
                 .min_w_0()
                 .when(tint.is_some(), |d| d.text_color(t.text)),

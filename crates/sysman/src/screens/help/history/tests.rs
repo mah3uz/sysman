@@ -332,6 +332,20 @@ fn the_button_under_the_pointer_opens_the_same_menu_as_a_right_click(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_conversation_is_copied_whole_from_what_is_kept_also_one_that_is_not_shown(cx: &mut TestAppContext) {
+    let _folder = folder();
+    three();
+    let (help, cx) = ask(cx);
+    assert_eq!(shown(&help, cx), None);
+    right_click(DISK, cx);
+    click("Copy conversation", cx);
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.starts_with("# ") && copied.contains("\n**You**, "), "{copied}");
+    assert!(copied.contains(DISK), "{copied}");
+    assert_eq!(shown(&help, cx), None, "it need not be opened for it");
+}
+
+#[gpui::test]
 fn nothing_is_deleted_before_the_user_agrees(cx: &mut TestAppContext) {
     let _folder = folder();
     let [fan, ..] = three();

@@ -23,7 +23,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::prose::{self, Block, Kind, blocks, grown};
-use crate::ui::widgets::text::{body_said, caption_said};
+use crate::ui::widgets::text::{body_to_select, caption_said};
 
 /// Of the mark beside a name.
 pub(super) const MARK: f32 = 18.;
@@ -497,7 +497,7 @@ pub(super) fn speaker(mark: impl IntoElement, name: SharedString, at_us: u64, cx
         .gap(rem_px(8.))
         .pb(rem_px(8.))
         .child(mark)
-        .child(body_said(name, cx).font_weight(t.weight_semibold))
+        .child(body_to_select(name, cx).font_weight(t.weight_semibold))
         .child(
             caption_said(question::when(at_us, now_us()), cx)
                 .text_color(t.text_tertiary)
