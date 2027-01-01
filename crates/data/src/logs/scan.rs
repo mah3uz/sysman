@@ -448,6 +448,8 @@ impl Builder {
             Manager::Pacman => "pacman",
             Manager::Dpkg => "dpkg",
             Manager::Apt => "apt",
+            Manager::Dnf => "dnf",
+            Manager::Zypp => "zypper",
         };
         let row = Row {
             t_us: t.start_us,

@@ -43,7 +43,16 @@ const POLL: Duration = Duration::from_secs(2);
 // Kernel lines and user journals can arrive a few seconds after the time they carry.
 const LATE_US: u64 = 10_000_000;
 const PACKAGES_EVERY: Duration = Duration::from_secs(60);
-const PACKAGE_LOGS: [&str; 3] = ["pacman.log", "dpkg.log", "apt/history.log"];
+const PACKAGE_LOGS: [&str; 8] = [
+    "var/log/pacman.log",
+    "var/log/dpkg.log",
+    "var/log/apt/history.log",
+    "var/log/zypp/history",
+    "usr/lib/sysimage/libdnf5/transaction_history.sqlite",
+    "usr/lib/sysimage/libdnf5/transaction_history.sqlite-wal",
+    "var/lib/dnf/history.sqlite",
+    "var/lib/dnf/history.sqlite-wal",
+];
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 const DAY_US: u64 = 86_400_000_000;
 const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
@@ -617,31 +626,34 @@ fn boot_end_event(boot: &Boot, facts: &BootEndFacts) -> Option<Event> {
 }
 
 struct Packages {
-    dir: PathBuf,
-    seen: Option<Vec<Option<SystemTime>>>,
+    root: PathBuf,
+    seen: Option<Vec<Option<(SystemTime, u64)>>>,
 }
 
 impl Packages {
-    fn new(dir: &Path) -> Packages {
+    fn new(root: &Path) -> Packages {
         Packages {
-            dir: dir.to_path_buf(),
+            root: root.to_path_buf(),
             seen: None,
         }
     }
 
-    /// One event per transaction since the newest recorded, read only when a log's mtime changed. The newest is
+    /// One event per transaction since the newest recorded, read only when a log's mtime or size changed. The newest is
     /// read again, as it may still have been running.
     fn poll(&mut self, state: &mut State, from_us: u64) -> Vec<Event> {
         let stamp: Vec<_> = PACKAGE_LOGS
             .iter()
-            .map(|f| std::fs::metadata(self.dir.join(f)).and_then(|m| m.modified()).ok())
+            .map(|f| {
+                let meta = std::fs::metadata(self.root.join(f)).ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            })
             .collect();
         if self.seen.as_ref() == Some(&stamp) {
             return Vec::new();
         }
         self.seen = Some(stamp);
         let since = state.packages_us.unwrap_or(from_us);
-        let txs = packages::read_history_in(&self.dir, since, &TimeZone::system());
+        let txs = packages::read_history_under(&self.root, since, &TimeZone::system());
         if let Some(newest) = txs.iter().map(|t| t.start_us).max() {
             state.packages_us = Some(newest.max(since));
         }
@@ -826,7 +838,7 @@ fn serve(mut out: Out, events_days: u32) {
     let mut last_error = None;
     loop {
         let started = Instant::now();
-        let Err(e) = follow(&mut out, events_days, Path::new("/var/log"));
+        let Err(e) = follow(&mut out, events_days, Path::new("/"));
         let msg = format!("{e:#}");
         if last_error.as_ref() != Some(&msg) {
             eprintln!("events: {msg}");
@@ -845,7 +857,7 @@ fn serve(mut out: Out, events_days: u32) {
     }
 }
 
-fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible> {
+fn follow(out: &mut Out, events_days: u32, root: &Path) -> Result<Infallible> {
     let mut ports = ports::Watch::new(Sys::host());
     if let Some((from, to)) = out.forget.asked() {
         let mut state = out.saved.clone();
@@ -897,7 +909,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
         }
     }
     rec.start(&mut src, from_us)?;
-    let mut packages = Packages::new(log_dir);
+    let mut packages = Packages::new(root);
     let mut packages_due = Instant::now();
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     // SAFETY: geteuid has no preconditions and cannot fail.
@@ -911,7 +923,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     let mut change = Change::Nothing;
     loop {
         if out.forget.asked().is_some() {
-            return follow(out, events_days, log_dir);
+            return follow(out, events_days, root);
         }
         if let Some(active) = &following {
             // a rotated file leaves the handle, so reopen before reading on, or its unread tail would be skipped; an
@@ -1824,7 +1836,8 @@ mod tests {
     #[test]
     fn each_package_transaction_is_one_event_written_once() {
         let logs = tempfile::tempdir().unwrap();
-        let log = logs.path().join("pacman.log");
+        let log = logs.path().join("var/log/pacman.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         std::fs::write(&log, PACMAN).unwrap();
         let mut packages = Packages::new(logs.path());
         let mut state = State::default();
@@ -1848,6 +1861,30 @@ mod tests {
         let events = packages.poll(&mut state, 0);
         db.write(&record(&events, &state, None)).unwrap();
         assert_eq!(rows(&db).len(), 3, "the newest is read again, never written twice");
+    }
+
+    #[test]
+    fn a_package_history_is_read_again_only_when_its_time_or_size_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("var/log/zypp/history");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "2026-03-01 10:00:00|install|foo|1-1|x86_64||repo|aa|\n").unwrap();
+        let mut packages = Packages::new(root.path());
+        let mut poll = || packages.poll(&mut State::default(), 0).len();
+        assert_eq!(poll(), 1);
+        assert_eq!(poll(), 0);
+
+        let written = std::fs::metadata(&log).unwrap().modified().unwrap();
+        let mut more = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut more, b"2026-03-02 10:00:00|install|bar|1-1|x86_64||repo|aa|\n").unwrap();
+        more.set_modified(written).unwrap();
+        assert_eq!(poll(), 2, "the size changed");
+
+        // dnf writes to its database's log first, and the database itself only later
+        let dnf = root.path().join("usr/lib/sysimage/libdnf5");
+        std::fs::create_dir_all(&dnf).unwrap();
+        std::fs::write(dnf.join("transaction_history.sqlite-wal"), "x").unwrap();
+        assert_eq!(poll(), 2);
     }
 
     #[test]

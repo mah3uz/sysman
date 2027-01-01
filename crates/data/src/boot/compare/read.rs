@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use journal::reader::{Access, Fields, Filter, Journal, Seek};
+use journal::reader::{self, Access, Fields, Filter, Journal, Seek};
 
 use super::*;
 use crate::boot::said::{is_last, usual_ones};
@@ -54,6 +54,30 @@ pub fn before<'a>(boots: &'a [Recorded], boot: Option<&Boot>, this: &str) -> &'a
         Some((last, before)) if last.id == this || boot.is_some_and(|b| is_last(boots, b)) => before,
         _ => boots,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfinished {
+    pub id: String,
+    pub began_us: u64,
+}
+
+/// Newest first, the earlier starts that never reported that they had started up.
+pub fn unfinished(starts: &[reader::Boot], finished: &[Recorded], this: &str) -> Vec<Unfinished> {
+    let done: HashSet<&str> = finished.iter().map(|r| r.id.as_str()).collect();
+    // the oldest start in the journal may only have lost that line when old entries were removed
+    let kept = starts.iter().skip(1).rev();
+    kept.filter(|b| b.id != this && !done.contains(b.id.as_str()))
+        .map(|b| Unfinished {
+            id: b.id.clone(),
+            began_us: b.first_us,
+        })
+        .collect()
+}
+
+pub fn read_unfinished(finished: &[Recorded]) -> Vec<Unfinished> {
+    let starts = open_journal().and_then(|mut journal| journal.boots());
+    unfinished(&starts.unwrap_or_default(), finished, &current_boot_id())
 }
 
 /// A usual start when enough were recorded, else the one before.

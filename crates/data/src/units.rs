@@ -829,14 +829,18 @@ fn act_with(runner: &dyn Runner, connect: Connect, verb: Verb, id: &Id) -> Resul
         return Err(ActError::Protected);
     }
     if verb.takes_away() {
-        let holds = connect().and_then(|m| m.holds_session(&id.name)).map_err(|e| {
+        let unchecked = |e: String| {
             ActError::Failed(format!(
                 "Could not check that this unit is safe to {}: {e}",
                 verb.word()
             ))
-        })?;
-        if holds {
+        };
+        let manager = connect().map_err(unchecked)?;
+        if manager.holds_session(&id.name).map_err(unchecked)? {
             return Err(ActError::Protected);
+        }
+        if matches!(verb, Verb::Stop | Verb::Restart) {
+            wake(runner, &*manager, verb, id)?;
         }
     }
     let args = unit_args(verb.word(), &id.name, id.user);
@@ -856,6 +860,33 @@ fn act_with(runner: &dyn Runner, connect: Connect, verb: Verb, id: &Id) -> Resul
     } else {
         ActError::Failed(message.to_owned())
     })
+}
+
+/// systemd 256 and newer neither stops nor restarts a paused unit.
+fn wake(runner: &dyn Runner, manager: &dyn Manager, verb: Verb, id: &Id) -> Result<(), ActError> {
+    let props = manager.properties(&id.name).ok();
+    let state = props
+        .and_then(|p| get::<String>(&p, "FreezerState"))
+        .unwrap_or_default();
+    let by_parent = state.ends_with("-by-parent");
+    if !by_parent && !matches!(state.as_str(), "frozen" | "freezing") {
+        return Ok(());
+    }
+    if by_parent || !id.user {
+        return Err(ActError::Failed(format!(
+            "It is paused. It has to go on before you can {} it.",
+            verb.word()
+        )));
+    }
+    let failed = |e: String| ActError::Failed(format!("It is paused and could not be continued: {e}"));
+    let ran = runner
+        .run("systemctl", &unit_args("thaw", &id.name, true))
+        .map_err(|e| failed(e.to_string()))?;
+    if ran.ok {
+        Ok(())
+    } else {
+        Err(failed(ran.stderr.trim().to_owned()))
+    }
 }
 
 /// Unit names keep systemd's `\x2d` escapes, which a shell would eat unquoted.

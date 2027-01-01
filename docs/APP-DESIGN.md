@@ -13,7 +13,7 @@ and what each screen contains.
 | Fonts | The system sans-serif (UI, tabular digits) and monospace (paths, ids), as fontconfig resolves them | Matches the desktop; nothing bundled |
 | Data | `schema` crate types; socket client; read-only SQLite | Same types as the daemon, so a format change breaks the build, not the screen |
 
-Guard against two gpui copies: CI step `cargo tree -d --depth 0 -p sysman | grep -q gpui && fail` (without `--depth 0` the listing names gpui as a parent of other duplicates).
+Guard against two gpui copies: `just gpui-guard`, part of `just check`, fails if the app's graph holds two versions of a gpui crate.
 
 ## 2. Architecture
 
@@ -29,7 +29,7 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   ui/shell.rs        title bar, tab strip, refresh control; mounts only the active tab
   ui/theme.rs        tokens (§4)
   ui/widgets/        the pieces screens are built from (§4, Components)
-  charts/            trend chart, sparkline, core bars, stacked bar, treemap, bubbles, energy flow
+  charts/            trend chart, sparkline, core bars, stacked bar, bars, heatmap, bubbles, energy flow
   screens/           one module per tab
 ```
 
@@ -108,7 +108,8 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   Explorer `activity`, Ask `life-buoy`, GPU `monitor`, Energy `zap`,
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
-  (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
+  (`ui/views.rs`): Processes · Groups · Run and Measure, Services · Scheduled ·
+  Startup · Boot Time, Logs · Security, Network · Connections,
   Overview · Disk Map · Find · Free Up Space in Disk, Ask · Findings · Cases in Ask. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
@@ -118,11 +119,13 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   entity, timer or scan outlives it. Logs keeps its span, search text,
   controls, finding, selected entry and scroll position, and scans the same
   span again; Processes its filter and the selected process by pid and start
-  time (sort, columns and tree are preferences); Explorer its window, pin,
+  time, and the past moment shown (sort, columns and tree are preferences); Explorer its window, pin,
   charts and compared processes; Connections its filters, grouping, selection,
   past range and which of its two lists showed; Security its range, search, selection and
   the filters and order of each part, with the check that was open, and in Activity the subject, its times, the
-  selected mark and what was below the axis. The rest open fresh. Kept state lives for the
+  selected mark and what was below the axis; Disk its device, filesystem, path and
+  search; the Services views their filter and selection; Cases the one open and
+  what was typed. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
   with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
@@ -133,16 +136,15 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   state: the title-bar buttons, Alt+Left and Alt+Right, or a mouse's side
   buttons. No key is the only way, as a desktop may take it for itself. Going
   somewhere new clears Forward; staying put adds nothing.
-- Security is not built yet: debug builds show an empty screen, release
-  builds leave it out.
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
-  Settings, Ctrl+K the palette, `/` or Ctrl+F go to the search field (the
+  Settings, Ctrl+K the palette, Ctrl+M marks this moment, `/` or Ctrl+F go to the search field (the
   palette where a screen has none), `t` goes to a time in Explorer and Logs,
   and `?` lists those that work on the open screen, drawn from the same table.
   In Logs `f` follows, `n` and `N` go to the next and previous error, `]` and
   `[` to the next and previous finding, `x` hides the selected line's app and
-  `o` shows only it, `m` marks a line, `b` bookmarks. Tab never rests on a
+  `o` shows only it, `m` adds a line to the selection, `b` bookmarks; in Processes
+  `,` and `.` step between recorded moments. Tab never rests on a
   table: its rows are moved from the list with the arrows. A key that types text does
   nothing while a field has the focus, and none acts behind an open dialog.
 - The palette (`ui/palette.rs`) finds screens and their views, actions,
@@ -249,7 +251,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Ways to begin on an empty page | `start_card::start_card`: an icon, what it does and what to expect |
 | Choosing some of the rows | `tick::tick`, with `ring::ring` where Tab stops at it |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
-| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, `tip` beside the one under the pointer, and `brushable` for dragging out a `slice`. `rooted_bars` where a few must stay in sight beside many: a square-root scale, which its axis has to show. In a lane the height is the count and the colour what is worst. Event marks on a chart come from `TrendChart` `tips` says what each bar holds, `dots` are quiet marks above them and `chosen` outlines the part in force. Event marks on a chart come from `TrendChart` |
+| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, `tip` beside the one under the pointer, and `brushable` for dragging out a `slice`. `rooted_bars` where a few must stay in sight beside many: a square-root scale, which its axis has to show. In a lane the height is the count and the colour what is worst. `tips` says what each bar holds, `dots` are quiet marks above them and `chosen` outlines the part in force. Event marks on a chart come from `TrendChart` |
 | What the parts of a chart are | `legend::item`: a swatch (`square`, `band` or `line`), then the name, in the order they are stacked from the top. The rest is "Other", in grey, and last |
 | Who or what a stacked chart is made of | `Theme::series` for the fills, five told apart by hue and by lightness or pattern, then grey for all the others; `legend::series` for each with its name and total, in the legend and in a tooltip |
 | The largest of many, by name | `charts::bars::bar`: name, a bar made of parts, the count. Ten at most, all against the largest of them; the note says how many there are |
@@ -317,8 +319,8 @@ One `TrendChart` element used everywhere:
 **Time range.** One `Period` for the whole session: the last 5 min to 7 days, live, or an exact from–to. A `Scope` is a
 place with a picker of its own; Processes and Services have two, one for their inspector.
 - The mark at the start of a picker says whether its place is linked to the shared time, which it is until someone
-  unlinks it. Unlinked, it keeps its own. Before anything is picked, Services opens on 24 hr, Disk on 1 hr and the rest
-  on 30 min.
+  unlinks it. Unlinked, it keeps its own. Before anything is picked, Services opens on 24 hr, Disk and Explorer on 1 hr
+  and the rest on 30 min, unless said below.
 - The calendar opens a form for an exact time, read by the same parser as the one in Logs. While one is shown the picker
   holds "Live" and the time in place of the presets. "Live" or Escape goes back to the preset from before.
 - `TrendChart::picks(scope)` makes dragging across a chart pick the time. The band shows on every chart of that scope;
@@ -334,8 +336,8 @@ place with a picker of its own; Processes and Services have two, one for their i
     that a range with no start stays in Logs. An exact time from elsewhere is written into the question as `since:` and
     `until:`. Its Custom form is the same one, taking spans down to a second. Before anything is picked it opens on
     This boot.
-  - Security: 24 hr and 7 day are shared presets, 30 day and This boot exact times, All its own. A shorter shared preset
-    shows as 24 hr, and it says so.
+  - Security: 24 hr and 7 day are shared presets, 30 day and This boot exact times, All its own. Before anything is
+    picked it shows 7 day. A shorter shared preset shows as 24 hr, and it says so.
   - Activity starts at 24 hr. Dragging along its axis gives an exact time; Escape, or the button beside the range, goes
     back to the one before.
   - Findings (the top consumers) and Connections' past view start at 1 hr: a shorter shared preset shows as 1 hr, said
@@ -355,7 +357,7 @@ Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and
 Settings at the helper's switch);
 `app_icon`; `sidebar`; `detail_sheet`.
 
-Detail sheet: every chart panel's expand arrow, and every metric card, opens a
+Detail sheet: every chart panel's expand arrow, and every metric card (Energy's cards have a sheet of their own), opens a
 modal with the chart at 260 px and its own range picker, window statistics per
 line (average, minimum, maximum, latest, stored sample count), "What this
 means" and "How it is calculated". Panels without a chart have no arrow.
@@ -389,11 +391,12 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   GPU `temp_c` red), Top CPU, Top disk (live), Recent events.
 - Recent events: up to 5 rows from the `events` table. Active alerts lead,
   whatever the range; then the range's events, most severe first (critical
-  alert, crash, boot ended without shutdown, OOM kill, alert, restart loop,
-  failed unit, packages), ended alerts dimmed. Each is a glyph, a one-line
-  summary and its time. A row opens Logs at that entry; an alert opens its
-  rule's screen (disk and drive rules Disk, memory Processes, custom
-  Explorer). With none, one quiet line ("Nothing notable in the last 24 hr").
+  alert, crash, boot ended without shutdown, OOM kill, alert, risky account
+  change, restart loop, failed unit, new listening port, account change,
+  packages), ended alerts dimmed. Each is a glyph, a one-line
+  summary and its time. A row opens Logs at that entry; an account change opens
+  Security, a port Connections, a memory, drive temperature, custom or ended
+  disk-space alert Explorer, an active disk-space alert Disk. With none, one quiet line ("Nothing notable in the last 24 hr").
   It reads only `events`, never the journal.
 - Clicking a card, or a chart panel's arrow, opens its detail sheet.
 
@@ -409,9 +412,10 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   Default sort Memory descending; the whole header cell sorts. Search filter;
   Hierarchy toggle (tree by ppid, flattened into rows); selection kept by
   pid + start time across re-sorts.
-- Inspector (resizable, collapsible), top to bottom: name and PID; **Why it's
-  running** (below); details (user, start time, state, command line);
-  **Listening on** (below); range picker; charts Memory, CPU, File
+- Inspector (resizable, collapsible), top to bottom: name and PID; what the
+  program is; **Why it's running** (below); Ask about this and What it did;
+  **Pause or slow down**; details (user, start time, state, command line);
+  **Listening on** and **Open files** (below); range picker; charts Memory, CPU, File
   descriptors, Disk I/O from `proc_points` / `proc_rollup_1m`, sharing a
   cursor. Earlier runs of the same command (same name and command line,
   started before this one) are summed and drawn as dashed lines on the
@@ -444,7 +448,11 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   - A service with a watchdog is not paused: before systemd 259 that would end it.
   - End on a paused program continues it first. systemd 256 and newer neither
     stops nor restarts a paused unit, so Stop and Restart continue it too, and
-    one left paused can hold up the log out.
+    one left paused can hold up the log out. In Services as well: a paused unit of
+    the user's own is continued first; for a system unit, or one paused with its
+    slice, the answer is that it is paused.
+- The toolbar can show a recorded moment instead, with how each row changed
+  (`processes/past.rs`). Nothing there can be ended, paused or slowed.
 - **Why it's running**: one plain sentence naming the cause of the selected
   running process, the chain that leads to it, and what ending it would do.
   Worked out only for the selected process, once per selection (pid + start
@@ -465,8 +473,8 @@ means" and "How it is calculated". Panels without a chart have no arrow.
     | App | `app-…<desktop id>….scope`, name from the `.desktop` file | "You opened *Firefox* at 09:12." |
     | Terminal | the parent chain reaches a terminal or shell | "Run in a terminal: kitty → zsh → cargo." |
     | Orphan | parent is PID 1 or a subreaper, cgroup not its own unit, and its session leader (`stat` field 6) no longer runs | "Started by a terminal or script that has since exited." |
-    | Login session | `session-N.scope`; logind `Type`, `Remote`, `RemoteHost` | "Part of mahfuz's SSH login from 192.168.1.5." |
-    | Container | `docker-<id>`, `libpod-<id>`, `kubepods`, `machine.slice` | "Runs in Docker container 3f2a9c…" (name when readable) |
+    | Login session | `session-N.scope`; logind `Type`, `Remote`, `RemoteHost` | "Part of mahfuz's remote login from 192.168.1.5." |
+    | Container | `docker-<id>`, `libpod-<id>`, `kubepods`, `machine.slice` | "Runs in a Docker container, 3f2a9c1b7d4e." (its name when readable) |
     | Flatpak or Snap | `app-flatpak-<id>-…`, `snap.<name>.…` | "Flatpak app com.discordapp.Discord." |
     | Cron | the parent chain passes `crond` or `cron` | "Started by cron." |
     | Kernel | pid 2 or ppid 2 | "Part of the Linux kernel; it can't be ended." |
@@ -519,7 +527,7 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   user `systemd`); else the socket unit holding it and the service it starts
   on the next connection, the owner when the holder cannot be read, the
   kernel, or "Nothing is listening on port N."
-- Context menu: Copy name/PID/command line; End process (SIGTERM) and Force end
+- Context menu: Ask about this; What it did; Copy name/PID/command line/path; Pause and Give less; End process (SIGTERM) and Force end
   (SIGKILL), each confirmed, the confirmation warning when the process will
   come back; disabled for other users' processes.
 - Values the collector may not read (other users' I/O and FDs) show "–" with a
@@ -532,20 +540,21 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 - Panels: utilisation (green area), VRAM used, power with the power-limit rule.
 - Rail: Device (name, driver, backend, PCIe current/max, power limit, fan,
   power state, clock states as residency bars of the performance states seen
-  since the screen opened, throttle reasons as capsules); Processes (name,
-  util, VRAM); By
+  since the screen opened, throttle reasons as capsules); By
   category, classified from a small name list (ollama, llama, python with torch,
-  compositors, media tools).
+  compositors, media tools); Processes on this GPU (name,
+  util, VRAM).
 
 ### 6.4 Energy
-- With a system battery: charge, runtime estimate from `energy_wh / power_w`,
-  draw, health from `energy_full / energy_full_design`, cycles, and a flow
-  diagram charger → battery → system → top consumers.
-- Without one: cards CPU POWER (RAPL when readable, else hidden), GPU POWER per
-  device, and the flow diagram from "AC" to CPU/GPU to top consumers (consumer
-  share = CPU share, labelled as such).
-- Rail: Accessories (`scope == Device` supplies: mice, headsets).
-- Collector gap: `energy_full_design` is not collected yet (needed for health).
+- With a system battery: cards charge, runtime estimate from `energy_wh / power_w`,
+  draw, battery temperature when reported, health from
+  `energy_full / energy_full_design` and cycles; a flow
+  diagram charger → battery → system → top consumers; charge over time.
+- Without one: cards CPU POWER (from RAPL; else why not), GPU POWER per
+  device and TOTAL MEASURED; the flow diagram from "AC" to CPU/GPU to top consumers (consumer
+  share = CPU share, labelled as such); power by component and total over time.
+- Rail: Accessories (`scope == Device` supplies: mice, headsets); health and
+  electrical readings.
 
 ### 6.5 Network
 Header with the Network · Connections switch over "Primary: <iface> · Router
@@ -726,8 +735,8 @@ that is turned off, and a past range reads those records in the same list.
 
 ### 6.7 Hardware
 Left outline: Overview, System (DMI, kernel, distro), Processor (topology, CCDs,
-caches, frequency limits), Graphics, Memory, Storage, Network, Power, Sensors,
-PCI, USB. Overview cards in a two-column grid. PCI and USB inventories are read
+caches, frequency limits), Graphics, Memory, Displays, Storage, Power, Sensors,
+Network, Wi-Fi, Bluetooth, USB, Audio, PCI, Input, Security, Software. Overview cards in a two-column grid. PCI and USB inventories are read
 by the app from `/sys/bus/{pci,usb}/devices` (names via `/usr/share/hwdata`).
 Sensors: a grid of mini charts, one per hwmon chip group, hottest sensor
 headline, colour from green to red by the sensor's own `max`/`crit` limits.
@@ -735,7 +744,7 @@ headline, colour from green to red by the sensor's own `max`/`crit` limits.
 ### 6.8 Explorer
 Metric sidebar built from the `series` table, grouped by module, with friendly
 names for known paths; process search over `procs` (including exited); chart
-grid (3 columns) with a shared cursor; Earlier/Later, go-to-time, zoom, Live;
+grid (up to 3 columns, or a list) with a shared cursor; Earlier/Later, go-to-time, zoom, Live;
 inspector with values at the cursor and window statistics; CSV export of the
 visible range. A process picked from the search, running or exited, shows one
 **Why it ran** line under its name (below).
@@ -882,7 +891,7 @@ started used, beside earlier runs.
 ### 6.11 Logs
 One place to read, filter and diagnose what the system logged: the systemd
 journal (kernel, hardware, services, apps, scheduled jobs, sign-ins, boot and
-power, crashes) and the package manager's history, on one timeline, next to
+power, crashes), the package manager's history and the log files that programs write, on one timeline, next to
 what sysman recorded at the same moment. Reading and the index live in
 `crates/journal` (DESIGN.md, "Logs and events"); the screen is
 `screens/logs/`, its index `data/logs.rs`.
@@ -891,12 +900,12 @@ what sysman recorded at the same moment. Reading and the index live in
 
 - *Sources sidebar* (resizable, collapsible): categories with entry counts for
   the current scope (All, Kernel, Hardware, Services, Apps, Scheduled,
-  Sign-ins & privileges, Boot & power, Crashes, Packages); a **boot timeline**
+  Sign-ins, Boot & power, Crashes, Packages); a **boot timeline**
   (current boot on top; each boot with start → end, duration, suspended spans,
   "Clean shutdown" or "Ended without shutdown" in red, a one-line tally of
   crashes, failed units and OOM kills; the off time between boots drawn as a
   gap, "Ended without shutdown · next boot 93 s later"); saved filters (a name plus a query
-  string, stored in `ui.toml`).
+  string, stored in `ui.toml`); programs' log files, read only when asked for.
 - *Main column*, top to bottom:
   1. Toolbar: Logs · Security switch, sidebar toggle, search field (free text
      plus tokens, below), priority segmented control (All, Notice+, Warning+,
@@ -993,6 +1002,7 @@ applies, and excluding never hides an entry that lacks the field.
 | `user:` | name or number: who ran the process, or who signed in, so work through `sudo` counts for both |
 | `group:` | name or number: the process's group, or a group either user belongs to |
 | `exe:` `app:` | a whole path or the name at its end; the command name (the kernel keeps 15 bytes) |
+| `file:` | a log file by its whole path, or `journal`; it can't be excluded |
 | `pid:` `session:` `run:` | the process that wrote an entry or the one it is about; audit session; invocation id, 8 or more digits |
 | `since:` `until:` | `1h`, `2026-10-15`, `"2026-10-15 20:00"`, or a timestamp with its offset |
 | `around:` | the same times, 5 minutes each way, or `around:1h~10s` |
@@ -1137,7 +1147,8 @@ for here (`data/timers.rs`, `data/cron.rs`).
 - *Sidebar*: State (Failed, Overdue, Never runs, Switched off), Kind (Timers,
   Cron jobs, Folder scripts, Anacron jobs) and Run by. "Never runs" holds bad
   lines, dates that never come and files cron skips.
-- *Day strip*: yesterday, today or tomorrow, a track for each job, the failed
+- *Day strip*: yesterday, today or tomorrow, a track for each of up to five jobs
+  (three in a low window), the failed
   and the overdue first, then those that run at the same time as another, which
   have an orange edge. The colour of a mark is its result; planned is blue.
   Marks that would touch become one bar. Lengths are known for timers only, so
@@ -1194,7 +1205,8 @@ opens and again on request (`data/boot.rs`).
   It is folded in a low window; "Compare with a usual start" stays. That takes
   the latest start whose total is within a fifth or 5 s of the usual, with the
   same kernel if there is one. With fewer than 3 to judge by it takes the start
-  before.
+  before. Starts that never finished have no column; "Compare with an unfinished
+  start" lists the latest 10.
 - *Comparison* (`compare.rs`, read by `data/boot/compare`): takes the place of the
   list until "Back to this start" or Esc. One sentence says what differs most.
   Under it are what else changed between the two (nearest to a slow unit or a

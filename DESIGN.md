@@ -1031,8 +1031,12 @@ Shared by the app's Logs screen and the daemon's event recorder.
 - **Package history**: `/var/log/pacman.log` (ALPM installed, upgraded,
   removed, downgraded, reinstalled, grouped into transactions by
   `transaction started/completed`), `/var/log/dpkg.log*` and
-  `/var/log/apt/history.log*`, rotated `.gz` files included. Each package
-  change becomes an entry in the Packages category.
+  `/var/log/apt/history.log*`; dnf's history databases
+  (`/usr/lib/sysimage/libdnf5/transaction_history.sqlite` and
+  `/var/lib/dnf/history.sqlite`) and `/var/log/zypp/history*`, where the user may
+  read them and the system is not updated as a whole image; rotated `.gz` and
+  `.xz` files included. Each package change becomes an entry in the Packages
+  category. The collector reads them again only when a time or size changed.
 - **Log files** (`files`), read in place, never copied, indexed on disk or
   written to; no screen uses them yet.
   - `sources` finds them: a table of known programs (`known.rs`, one row

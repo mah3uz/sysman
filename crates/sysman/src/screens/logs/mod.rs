@@ -1659,6 +1659,8 @@ fn compute(
         Manager::Pacman => "pacman.log",
         Manager::Dpkg => "dpkg.log",
         Manager::Apt => "apt history",
+        Manager::Dnf => "dnf history",
+        Manager::Zypp => "zypper history",
     });
     View {
         key,
