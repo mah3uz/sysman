@@ -67,6 +67,7 @@ pub fn read() -> Read {
         crash_log: Some(18 << 20),
         others: true,
         assistants: vec![agent("Claude", Ok(Launch::nowhere()))],
+        nixos: false,
     }
 }
 

@@ -128,6 +128,18 @@ fn a_collector_that_is_not_there_is_started_in_the_way_of_this_system() {
     let without = of(Systemd::Silent);
     assert_eq!(without.state, State::Off);
     assert_eq!(commands(&without), [""; 0], "no systemctl where there is no systemd");
+    let nixos = with(|f| {
+        f.connected = false;
+        f.collector = unit(true, false, "inactive");
+        f.helper = unit(true, false, "inactive");
+        f.helped = None;
+        read(f).nixos = true;
+    });
+    assert_eq!(commands(&row(&nixos, "Collector")), ["services.sysman.enable = true;"]);
+    assert_eq!(
+        commands(&row(&nixos, "Helper")),
+        ["services.sysman.helper.enable = true;"]
+    );
     let lost = with(|f| {
         f.connected = false;
         read(f).session = false;
