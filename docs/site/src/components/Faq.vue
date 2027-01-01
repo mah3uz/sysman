@@ -74,9 +74,9 @@ const paths = [
             <p>
               Not by itself. There is no telemetry, no update check and no account, and Ask works out its own
               answers on your computer. Something is sent only when you continue in Ask with an assistant that
-              you installed, after you have seen the message and pressed Send. From then on the assistant can read
-              what you can read, and sends that to its maker. While the Network page is open, sysman asks your own
-              router once a second how long it takes to answer.
+              you installed, after you have seen the message and pressed Send. From then on the assistant works as it
+              does in a terminal, and what it reads can go to its maker, unless the model is on this computer. While the
+              Network page is open, sysman asks your own router once a second how long it takes to answer.
             </p>
           </div>
         </details>
@@ -106,11 +106,11 @@ const paths = [
           <summary>Which assistants work with Ask, and what can they do?</summary>
           <div class="answer">
             <p>
-              Claude, Codex, Gemini, OpenCode (2.5 or newer) and goose (1.40 or newer), if one is installed. None is
-              needed. By itself an assistant can read what you can read and write only in its own folders. Each command
-              and each change to your files is shown to you in full and waits for your yes, also when you allowed it for
-              always in that assistant before. A change to a file can be taken back while the talk is open, where the card
-              said so.
+              Claude, Codex, Gemini or Antigravity, OpenCode (2.5 or newer), goose (1.40 or newer) or a model on this
+              computer. None is needed. An assistant works with your own settings and permissions, as in a terminal, and
+              does its work itself. Its own permission system decides what it asks. sysman shows you the question: No,
+              Allow once and, if the assistant offers it, Always allow. For a step that needs an administrator, your
+              desktop’s own password window opens, and sysman never sees the password.
             </p>
           </div>
         </details>

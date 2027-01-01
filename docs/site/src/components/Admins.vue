@@ -44,7 +44,7 @@ Checked: system services, your own services, alerts, disks filling up.`
 
 const more = [
   { text: '--json gives the same as one object, for scripts', dot: 'bg-accent' },
-  { text: 'A manual page, and completion for bash, zsh and fish', dot: 'bg-ok' },
+  { text: 'A manual page, and completion for sysman, sysmanctl and sysmand in bash, zsh and fish', dot: 'bg-ok' },
   { text: 'sysmanctl agent setup teaches the AI agents you use about this computer, after showing you each file', dot: 'bg-violet' },
 ]
 </script>
