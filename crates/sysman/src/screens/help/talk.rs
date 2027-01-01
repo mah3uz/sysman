@@ -62,7 +62,10 @@ impl Help {
             _ => None,
         });
         let block = text.and_then(|text| self.page.block(Text::Words(key), n, text));
-        drawn(block)
+        match block {
+            Some((kind, text)) if self.page.grows(key, n) => prose::open_block("prose", kind, text).into_any_element(),
+            block => drawn(block),
+        }
     }
 
     pub(super) fn item(&mut self, key: u64, window: &mut Window, cx: &Context<Self>) -> AnyElement {
@@ -112,7 +115,13 @@ impl Help {
 
     /// What the user wrote, and in a quiet line what went with it.
     fn sent(&self, key: u64, name: &str, sent: Sent, cx: &Context<Self>) -> AnyElement {
-        let Sent { first, own, added, files, at_us } = sent;
+        let Sent {
+            first,
+            own,
+            added,
+            files,
+            at_us,
+        } = sent;
         let (label, all) = match (first, own.is_empty()) {
             (true, _) => (first_sent(name), own.clone()),
             (_, true) => (format!("Told {name} how it went"), added),
@@ -180,7 +189,11 @@ impl Help {
                 Some(icon) => Icon::new(icon)
                     .small()
                     .flex_shrink_0()
-                    .text_color(if icon == IconName::X { t.red_text } else { t.text_tertiary })
+                    .text_color(if icon == IconName::X {
+                        t.red_text
+                    } else {
+                        t.text_tertiary
+                    })
                     .into_any_element(),
                 None => spinner(cx),
             })
@@ -492,7 +505,7 @@ impl Help {
 
     fn say(&mut self, cx: &mut Context<Self>) {
         if self.assistant.update(cx, |a, cx| a.say(cx)) {
-            self.page.list.scroll_to_end();
+            self.page.to_newest();
             cx.notify();
         }
     }

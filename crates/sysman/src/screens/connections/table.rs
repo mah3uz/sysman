@@ -26,7 +26,7 @@ use crate::ui::context::Subject;
 use crate::ui::looks::Program;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::{app_icon, no_app_icon, service_icon};
-use crate::ui::widgets::mark::count;
+use crate::ui::widgets::mark::{count, count_said};
 use crate::ui::widgets::save::{Export, tabbed};
 use crate::ui::widgets::table::{self, Age, State, absent, absent_because, disclosure, number, text};
 
@@ -280,7 +280,8 @@ impl Talking {
                 .child(self.icon(r, ICON))
                 .child(name(r.name.clone()))
                 .when(line.rows.len() > 1 && !self.past, |d| {
-                    d.child(count(thousands(line.rows.len() as i64), cx))
+                    let words = plural(line.rows.len(), "connection", "connections");
+                    d.child(count_said(thousands(line.rows.len() as i64), words, cx))
                 })
                 .into_any_element();
         }

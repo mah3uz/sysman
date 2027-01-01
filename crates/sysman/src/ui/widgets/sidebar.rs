@@ -259,6 +259,11 @@ impl Sidebar {
         }
     }
 
+    /// The width of what is in it, also while it opens or closes.
+    pub fn laid(&self) -> Pixels {
+        px(self.laid)
+    }
+
     /// The room it takes in the layout now, mid-animation included.
     pub fn width(&self) -> Pixels {
         px(match self.place {

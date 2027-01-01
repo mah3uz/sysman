@@ -2,6 +2,7 @@
 
 mod blocks;
 mod colours;
+mod growing;
 mod safe;
 
 use std::sync::{Arc, LazyLock};
@@ -24,7 +25,7 @@ use crate::ui::widgets::callout::tinted;
 use crate::ui::widgets::inspector::facts_card;
 use crate::ui::widgets::text::{caption_said, said};
 use crate::ui::widgets::{hairline_bottom, hairline_top};
-pub use blocks::{Alert, Block, Kind, blocks, pieces};
+pub use blocks::{Alert, Block, Kind, blocks, grown, pieces};
 
 /// Between two parts of one text.
 pub const GAP: f32 = 10.;
@@ -101,20 +102,33 @@ struct Held {
     view: Entity<TextViewState>,
 }
 
-fn held(id: impl Into<ElementId>, text: &str, window: &mut Window, cx: &mut App) -> Entity<TextViewState> {
+fn held(
+    id: impl Into<ElementId>,
+    open: Option<Kind>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TextViewState> {
     let held = window.use_keyed_state(id, cx, |_, cx| Held {
-        text: text.to_owned(),
-        view: cx.new(|cx| TextViewState::markdown(text, cx)),
+        text: String::new(),
+        view: cx.new(|cx| TextViewState::markdown("", cx)),
     });
     let view = held.read(cx).view.clone();
+    let selected = !view.read(cx).selected_text().is_empty();
+    let text = match open {
+        // the ends that are added for now would take the selection with them as more comes
+        Some(kind) if !selected => safe::without_tags(&growing::settled(kind, text)),
+        Some(_) => safe::without_tags(text),
+        None => text.to_owned(),
+    };
     if held.read(cx).text != text {
         held.update(cx, |held, cx| {
             view.update(cx, |view, cx| match text.strip_prefix(&*held.text) {
                 // only this way a selection outlives it
-                Some(more) if !view.selected_text().is_empty() => view.push_str(more, cx),
-                _ => view.set_text(text, cx),
+                Some(more) if selected => view.push_str(more, cx),
+                _ => view.set_text(&text, cx),
             });
-            held.text = text.to_owned();
+            held.text = text;
         });
     }
     view
@@ -153,8 +167,11 @@ fn sentence(cx: &App) -> Div {
         .line_height(gpui::relative(1.55))
 }
 
-fn markdown(text: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let view = held("prose", &safe::without_tags(text), window, cx);
+fn markdown(open: Option<Kind>, text: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+    let view = match open {
+        Some(_) => held("prose", open, text, window, cx),
+        None => held("prose", None, &safe::without_tags(text), window, cx),
+    };
     sentence(cx)
         .id("said")
         .role(Role::Label)
@@ -166,6 +183,18 @@ fn markdown(text: &str, window: &mut Window, cx: &mut App) -> AnyElement {
 
 /// One block of a Markdown text.
 pub fn block(id: impl Into<ElementId>, kind: Kind, text: String) -> Stateful<Div> {
+    part(id, kind, None, text)
+}
+
+/// The last block of a text that is still being written.
+pub fn open_block(id: impl Into<ElementId>, kind: Kind, text: String) -> Stateful<Div> {
+    match kind {
+        Kind::Code => part(id, kind, None, growing::settled(kind, &text)),
+        _ => part(id, kind, Some(kind), text),
+    }
+}
+
+fn part(id: impl Into<ElementId>, kind: Kind, open: Option<Kind>, text: String) -> Stateful<Div> {
     within(id, move |window, cx| match kind {
         Kind::Code => {
             let (lang, code) = blocks::code(&text);
@@ -173,18 +202,18 @@ pub fn block(id: impl Into<ElementId>, kind: Kind, text: String) -> Stateful<Div
             code_card(title, &lang, code, window, cx).into_any_element()
         }
         Kind::Plain => exact(&text, window, cx),
-        Kind::Alert(alert) => alerted(alert, &text, window, cx).into_any_element(),
+        Kind::Alert(alert) => alerted(alert, open.is_some(), &text, window, cx).into_any_element(),
         // the library leaves this room below a table, also where it is the last
         Kind::Table => div()
             .mb(gpui::rems(-1.))
-            .child(markdown(&text, window, cx))
+            .child(markdown(open, &text, window, cx))
             .into_any_element(),
         Kind::Rule => hairline_top(div().my(rem_px(6.)), theme(cx)).into_any_element(),
-        _ => markdown(&text, window, cx),
+        _ => markdown(open, &text, window, cx),
     })
 }
 
-fn alerted(alert: Alert, text: &str, window: &mut Window, cx: &mut App) -> Div {
+fn alerted(alert: Alert, open: bool, text: &str, window: &mut Window, cx: &mut App) -> Div {
     let t = theme(cx);
     let (icon, tint, title) = match alert {
         Alert::Note => (IconName::Info, t.blue, "Note"),
@@ -201,7 +230,7 @@ fn alerted(alert: Alert, text: &str, window: &mut Window, cx: &mut App) -> Div {
         .child(said(title));
     let inner = blocks::unquoted(text);
     let inner = inner.split_once('\n').map_or("", |(_, rest)| rest);
-    let inner = (!inner.trim().is_empty()).then(|| markdown(inner, window, cx));
+    let inner = (!inner.trim().is_empty()).then(|| markdown(open.then_some(Kind::Text), inner, window, cx));
     tinted(tint, cx)
         .gap(rem_px(10.))
         .child(Icon::new(icon).small().flex_shrink_0().mt(px(2.)).text_color(ink))
@@ -220,14 +249,15 @@ fn alerted(alert: Alert, text: &str, window: &mut Window, cx: &mut App) -> Div {
 fn fenced(lang: &str, text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
-    format!("{fence}{lang}\n{text}\n{fence}")
+    // without an end, so that more of it can follow
+    format!("{fence}{lang}\n{text}")
 }
 
 const WORDS: &str = "words";
 
 /// Exactly the text: nothing in it is a mark, a link or a picture.
 fn bare(lang: &str, text: &str, window: &mut Window, cx: &mut App) -> TextView {
-    let view = held("bare", &fenced(lang, text), window, cx);
+    let view = held("bare", None, &fenced(lang, text), window, cx);
     let t = theme(cx);
     let block = match lang {
         WORDS => StyleRefinement::default().text_size(t.body).font_family(t.font.clone()),

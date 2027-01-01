@@ -8,7 +8,7 @@ use super::assistant::Assistant;
 use super::kept::Aside;
 #[cfg(debug_assertions)]
 use super::picture;
-use crate::data::asks::Talk;
+use crate::data::asks::{Stand, Talk};
 use crate::data::assist::State;
 
 impl Assistant {
@@ -17,14 +17,18 @@ impl Assistant {
         self.talk.id()
     }
 
-    /// The one that an assistant works in, and whether it waits for the user.
-    pub fn at_work(&self) -> Option<(&str, bool)> {
+    /// The one that has an assistant now, and how it stands.
+    pub fn at_work(&self) -> Option<(&str, Stand)> {
         let page = (&self.talk, self.talking.as_ref());
         let aside = self.aside.iter().map(|a| (&a.talk, a.talking.as_ref()));
         std::iter::once(page).chain(aside).find_map(|(talk, talking)| {
             let talking = talking.filter(|t| t.ending().is_none())?;
-            let waits = talking.has_open_card() || *talking.assist.state() == State::Idle;
-            Some((talk.id()?, waits))
+            let stand = match talking.assist.state() {
+                _ if talking.has_open_card() => Stand::Waiting,
+                State::Idle => Stand::Answered,
+                _ => Stand::Working,
+            };
+            Some((talk.id()?, stand))
         })
     }
 
@@ -134,6 +138,14 @@ impl Assistant {
             self.save(id);
         }
         self.desk.rename(id, title);
+        cx.notify();
+    }
+
+    pub fn pin(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+        if self.conversation(id).is_some_and(|(talk, _)| !talk.is_on_disk()) {
+            self.save(id);
+        }
+        self.desk.pin(id, pinned);
         cx.notify();
     }
 }

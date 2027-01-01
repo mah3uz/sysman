@@ -1,15 +1,27 @@
 use gpui::{
-    App, Div, Entity, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder, px, transparent_black,
+    AnyElement, App, Div, Entity, InteractiveElement, ParentElement, Pixels, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, TextRun, Window, div, prelude::FluentBuilder, px, transparent_black,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::ui::theme::sizes::{BODY, CAPTION, line as line_height};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::card_width;
 use crate::ui::widgets::chip::remove_button;
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::text::said;
+
+/// How high the card of a [`listed`] line is.
+pub const MARK: f32 = 18.;
+const ITEM_PAD: f32 = 8.;
+const TITLE_LINES: usize = 2;
+const TITLE_LINE: f32 = line_height(BODY);
+/// Also holds a small button.
+const BELOW: f32 = line_height(CAPTION) + 6.;
+const LISTED_PAD: f32 = 6.;
+const LISTED_GAP: f32 = 8.;
 
 /// The ground of a left pane, for one where not all of it scrolls.
 pub fn pane(cx: &App) -> Div {
@@ -121,20 +133,73 @@ pub fn value_item(
     )
 }
 
-/// A line of a list that is one stop of Tab as a whole; `reached` is the line its keys are on.
+/// An entry, as high as [`listed_size`] says, of a list that is one stop of Tab; `reached` is the one its keys are on.
 pub fn listed(
     id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
+    mark: AnyElement,
+    title: impl Into<SharedString>,
+    below: Div,
     selected: bool,
     reached: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let ring = if reached { theme(cx).blue } else { transparent_black() };
+    let t = theme(cx);
+    let ring = if reached { t.blue } else { transparent_black() };
     plain_line(id, selected, cx)
+        .h_full()
+        .items_start()
+        .gap(rem_px(LISTED_GAP))
+        .pt(rem_px(LISTED_PAD))
         .border_1()
         .mx(px(-1.))
         .border_color(ring)
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .line_height(rem_px(TITLE_LINE))
+                        .font_weight(t.weight_medium)
+                        .line_clamp(TITLE_LINES)
+                        .text_ellipsis()
+                        .child(title.into()),
+                )
+                .child(
+                    below
+                        .h(rem_px(BELOW))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .text_size(t.caption)
+                        .text_color(t.text_secondary),
+                ),
+        )
+}
+
+/// How high a [`listed`] entry of this title is in a list of this width, and whether its title is cut.
+pub fn listed_size(title: &str, width: Pixels, window: &Window, cx: &App) -> (Pixels, bool) {
+    let t = theme(cx);
+    let style = window.text_style();
+    let run = TextRun {
+        len: title.len(),
+        font: gpui::Font {
+            weight: t.weight_medium,
+            ..style.font()
+        },
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let scaled = |v: f32| rem_px(v).to_pixels(window.rem_size());
+    let room = width - scaled(ITEM_PAD * 2. + LISTED_GAP) - card_width(MARK, window);
+    let texts = window.text_system();
+    let shaped = texts.shape_text(title.to_owned().into(), t.body, &[run], Some(room), None);
+    let lines = shaped.map_or(1, |all| all.iter().map(|line| line.wrap_boundaries().len() + 1).sum());
+    let height = scaled(LISTED_PAD * 1.5 + TITLE_LINE * lines.min(TITLE_LINES) as f32 + BELOW);
+    (height, lines > TITLE_LINES)
 }
 
 /// The field that stands in place of an item while its name is typed.
@@ -168,7 +233,7 @@ fn plain_line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful
         .flex_row()
         .items_center()
         .gap(rem_px(7.))
-        .px(rem_px(8.))
+        .px(rem_px(ITEM_PAD))
         .rounded(rem_px(6.))
         .text_size(t.body)
         .cursor_pointer()

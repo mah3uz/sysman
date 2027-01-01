@@ -19,6 +19,7 @@ use crate::ui::shell::{
 };
 use crate::ui::theme::{self, rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon::Own;
 use crate::ui::widgets::button::{labelled, named};
 use crate::ui::widgets::toolbar::sidebar_button;
 use crate::ui::windows::{self, Which};
@@ -168,12 +169,7 @@ impl AskWindow {
             .gap(rem_px(8.))
             .px(rem_px(14.))
             .child(title_controls("ask-left").child(pill(sidebar_button(&left, cx).ghost(), t).w(CONTROL_HEIGHT)))
-            .child(
-                Icon::new(Tab::Help.icon())
-                    .size_4()
-                    .flex_shrink_0()
-                    .text_color(t.text_secondary),
-            )
+            .child(Own::Ask(20))
             .child(
                 div()
                     .flex_1()

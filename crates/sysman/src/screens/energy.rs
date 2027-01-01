@@ -34,7 +34,7 @@ use crate::ui::widgets::card::card;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::layout;
-use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::legend::{legend, legend_of};
 use crate::ui::widgets::panel::{caption_label, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::text::{caption, facts, footnote, proportion};
@@ -1512,7 +1512,7 @@ impl Energy {
                             .child(status),
                     )
                     .child(caption(
-                        "Branches show each process's share of CPU time, not measured energy.",
+                        "More dots mean more power. Branches show each process's share of CPU time, not measured energy.",
                         cx,
                     )),
             )
@@ -1601,21 +1601,6 @@ impl Energy {
             chart = chart.line(self.series(&format!("gpu:{}", g.pci)).0, colour, short_gpu(&g.name));
             keys.push((colour, g.name.clone()));
         }
-        let key_row = div()
-            .flex()
-            .flex_row()
-            .gap(rem_px(16.))
-            .text_size(t.body)
-            .text_color(t.text_secondary)
-            .children(keys.into_iter().map(|(colour, name)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(6.))
-                    .child(div().w(rem_px(10.)).h(px(3.)).rounded(px(1.)).bg(colour))
-                    .child(name)
-            }));
         let total = self
             .chart(&self.charts.second, "total")
             .line(self.series("total").0, t.blue, "Total measured")
@@ -1629,7 +1614,7 @@ impl Energy {
             .child(
                 section(IconName::Zap, "Power by component", cx)
                     .child(chart)
-                    .child(div().flex().flex_row().justify_between().child(legend(w, cx)).child(key_row)),
+                    .child(legend_of(&keys.iter().map(|(c, n)| (*c, n.as_str())).collect::<Vec<_>>(), w, cx)),
             )
             .child(
                 section(IconName::ChartLine, "Total measured power", cx)

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, FollowMode, InteractiveElement, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    ListOffset, ListState, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -12,22 +12,24 @@ use gpui_kit_assets::IconName;
 
 use super::Asked;
 use super::assistant::Talking;
+use super::flow::{EVERY, Flow};
 use super::{COLUMN, Help, Question, SAID, earlier, question};
 use crate::data::asks::By;
 use crate::data::assist::{Body, CardState, Item};
 use crate::data::logs::now_us;
 use crate::ui::assistants::mark;
+use crate::ui::shell::resting;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
-use crate::ui::widgets::prose::{self, Block, Kind, blocks};
+use crate::ui::widgets::prose::{self, Block, Kind, blocks, grown};
 use crate::ui::widgets::text::{body_said, caption_said};
 
 /// Of the mark beside a name.
 pub(super) const MARK: f32 = 18.;
 /// Before somebody else speaks.
 pub(super) const TURN: f32 = 26.;
-const OVERDRAW: f32 = 400.;
+const OVERDRAW: f32 = 1200.;
 
 /// A text of the page: what was kept of a question, or an item of the talk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,7 +46,12 @@ impl Cuts {
     fn of(&mut self, key: Text, text: &str) -> Rc<[Block]> {
         let known = self.0.entry(key).or_default();
         if known.0 != text.len() {
-            *known = (text.len(), blocks(text).into());
+            let blocks = if known.0 < text.len() {
+                grown(&known.1, text)
+            } else {
+                blocks(text)
+            };
+            *known = (text.len(), blocks.into());
         }
         known.1.clone()
     }
@@ -101,6 +108,8 @@ pub(super) struct Page {
     rows: Vec<Placed>,
     cuts: Cuts,
     talks: bool,
+    flow: Flow,
+    _flows: Option<Task<()>>,
 }
 
 impl Page {
@@ -110,6 +119,8 @@ impl Page {
             rows: vec![],
             cuts: Cuts::default(),
             talks: false,
+            flow: Flow::default(),
+            _flows: None,
         }
     }
 
@@ -121,6 +132,22 @@ impl Page {
     pub fn block(&self, of: Text, n: usize, text: &str) -> Option<(Kind, String)> {
         let block = self.cuts.0.get(&of)?.1.get(n)?;
         Some((block.kind, text.get(block.range.clone())?.to_owned()))
+    }
+
+    /// Whether more of this part can still be written.
+    pub fn grows(&self, key: u64, n: usize) -> bool {
+        let cut = self.cuts.0.get(&Text::Words(key));
+        self.flow.grows(key) && cut.is_some_and(|cut| n + 1 == cut.1.len())
+    }
+
+    /// There is something newer than what is in sight, and the page does not go there by itself.
+    pub fn is_behind(&self) -> bool {
+        self.talks && !self.list.is_following_tail() && self.list.is_scrolled_to_end() == Some(false)
+    }
+
+    pub fn to_newest(&self) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
     }
 
     pub fn show(&self, row: &Row) {
@@ -154,8 +181,43 @@ pub(super) fn column(cx: &App) -> Div {
 }
 
 impl Help {
+    /// Lets what is written at the moment flow in, and draws again only while some of it waits.
+    fn flow(&mut self, cx: &mut Context<Self>) {
+        let at_once = cx.reduce_motion() || resting(cx);
+        let now = cx.background_executor().now();
+        let Some(talking) = &self.assistant.read(cx).talking else {
+            return;
+        };
+        let last = talking.assist.items().rev().find_map(|item| match &item.body {
+            Body::Words(words) => Some((item.key, words.text.len())),
+            _ => None,
+        });
+        let flow = &mut self.page.flow;
+        flow.step(talking.of, last, talking.working(), at_once, now);
+        if !flow.waits() || self.page._flows.is_some() {
+            return;
+        }
+        self.page._flows = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EVERY).await;
+                let waits = this.update(cx, |this, cx| {
+                    let waits = this.page.flow.waits() && !resting(cx);
+                    if !waits {
+                        this.page._flows = None;
+                    }
+                    cx.notify();
+                    waits
+                });
+                if !waits.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// Brings the rows of the page in line with what there is to show.
     pub(super) fn arrange(&mut self, cx: &mut Context<Self>) {
+        self.flow(cx);
         let assistant = self.assistant.read(cx);
         let mut rows = vec![];
         let mut row = |row, who| rows.push(Placed { row, who });
@@ -180,8 +242,8 @@ impl Help {
             let mut answer = None;
             for (n, line) in lines.enumerate() {
                 let by_assistant = matches!(line.by, By::Assistant | By::Other);
-                let who = (by_assistant && last != Some(By::Assistant))
-                    .then(|| (earlier::who(ask, line.by), line.at_us));
+                let who =
+                    (by_assistant && last != Some(By::Assistant)).then(|| (earlier::who(ask, line.by), line.at_us));
                 if line.by == By::User || by_assistant {
                     last = Some(if by_assistant { By::Assistant } else { By::User });
                 }
@@ -223,7 +285,8 @@ impl Help {
                     }
                     Body::Words(words) => {
                         let of = Text::Words(item.key);
-                        let all = self.page.cuts.of(of, &words.text).len();
+                        let text = self.page.flow.of(item.key, &words.text);
+                        let all = self.page.cuts.of(of, text).len();
                         for n in 0..all {
                             row(Row::Words(item.key, n), who.take());
                         }
@@ -238,7 +301,14 @@ impl Help {
                         if is_question {
                             answer.take().map(|text| row(Row::Copy(text), None));
                         }
-                        row(if is_question { Row::Item(item.key) } else { Row::line(item) }, who);
+                        row(
+                            if is_question {
+                                Row::Item(item.key)
+                            } else {
+                                Row::line(item)
+                            },
+                            who,
+                        );
                     }
                 }
                 spoke = !is_question && (spoke || !neither);

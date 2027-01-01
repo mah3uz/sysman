@@ -1,4 +1,4 @@
-use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::mark::{ToneColour as _, tipped};
 use crate::ui::widgets::ring::press;
 use crate::ui::widgets::rows::menu_by_key;
 use gpui::{
@@ -266,15 +266,15 @@ impl Logs {
                                 .child(self.evidence_line(card, div().truncate().child(evidence), cx)),
                         )
                         .when(card.count > 1, |d| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(t.body)
-                                    .font_weight(t.weight_semibold)
-                                    .font_features(t.numbers.clone())
-                                    .text_color(t.ink(colour))
-                                    .child(format!("×{}", card.count)),
-                            )
+                            let words = format!("{} entries in the log", card.count);
+                            let times = div()
+                                .flex_shrink_0()
+                                .text_size(t.body)
+                                .font_weight(t.weight_semibold)
+                                .font_features(t.numbers.clone())
+                                .text_color(t.ink(colour))
+                                .child(format!("×{}", card.count));
+                            d.child(tipped(times, words))
                         })
                         .test_support()
                         .context_menu({

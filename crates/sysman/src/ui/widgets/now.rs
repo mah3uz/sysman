@@ -148,7 +148,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| of("docker.service"));
         cx.run_until_parked();
         let state = cx.debug_bounds("state").expect("the state is told by its icon");
-        let card = cx.debug_bounds("card").expect("and the service by its card");
+        let card = cx.debug_bounds("app-icon").expect("and the service by its card");
         assert!(state.right() < card.left() && card.size.height == px(16.));
         let all = met(cx);
         assert_eq!(nameless(&all), [] as [String; 0]);
@@ -162,6 +162,6 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("state").is_some() && cx.debug_bounds("card").is_none());
+        assert!(cx.debug_bounds("state").is_some() && cx.debug_bounds("app-icon").is_none());
     }
 }

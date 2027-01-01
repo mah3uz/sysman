@@ -71,7 +71,10 @@ impl Help {
         };
         let (first, rest) = said.text.split_once('\n').unwrap_or((&said.text, ""));
         // how a question to the user ended says more than that there was one
-        let ended = rest.lines().next_back().filter(|l| said.by == By::Sysman && !is_command(l));
+        let ended = rest
+            .lines()
+            .next_back()
+            .filter(|l| said.by == By::Sysman && !is_command(l));
         let (label, rest) = match ended {
             Some(ended) => (ended, rest.strip_suffix(ended).unwrap_or(rest).trim_end()),
             None => (first, rest),
@@ -93,8 +96,15 @@ impl Help {
                 let all: Vec<String> = all.into_iter().map(bare).collect();
                 (!all.is_empty()).then(|| cards::Part::text(title, &all.join("\n")))
             };
-            let what = if said.by == By::User { "What was sent" } else { "What it was about" };
-            [text(what, others), text("The command", commands)].into_iter().flatten().collect()
+            let what = if said.by == By::User {
+                "What was sent"
+            } else {
+                "What it was about"
+            };
+            [text(what, others), text("The command", commands)]
+                .into_iter()
+                .flatten()
+                .collect()
         };
         self.opened(line, open, parts, cx)
     }
@@ -137,7 +147,10 @@ pub(super) fn who(ask: Option<&Ask>, by: By) -> SharedString {
     match by {
         By::User => "You".into(),
         By::Sysman => "sysman".into(),
-        By::Assistant | By::Other => ask.and_then(|ask| ask.assistant.clone()).unwrap_or_else(|| "Assistant".into()).into(),
+        By::Assistant | By::Other => ask
+            .and_then(|ask| ask.assistant.clone())
+            .unwrap_or_else(|| "Assistant".into())
+            .into(),
     }
 }
 

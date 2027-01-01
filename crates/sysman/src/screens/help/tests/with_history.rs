@@ -9,7 +9,7 @@ use super::super::kept::{EVERY, tidy_every_day};
 use super::super::written;
 use super::with_assistant::{COMMAND, LONGEST, Scene, TELLS, draw, runs};
 use super::*;
-use crate::data::asks::{self, Ask, By, Talk};
+use crate::data::asks::{self, Ask, By, Stand, Talk};
 use crate::data::assist::{Attached, Attachment, Body, CardState, FileChange, Item, Notice, State, What, tests::fake};
 
 /// A folder for what is kept, for this test alone.
@@ -76,7 +76,8 @@ fn labels(cx: &mut VisualTestContext) -> Vec<String> {
 
 fn press_label(name: &str, cx: &mut VisualTestContext) {
     let all = met(cx);
-    let found = all.iter().find(|e| e.label() == Some(name));
+    let is_it = |label: &str| label == name || label.starts_with(&format!("{name}, "));
+    let found = all.iter().find(|e| e.label().is_some_and(is_it));
     let at = found
         .unwrap_or_else(|| panic!("no {name:?} in {all:?}"))
         .bounds()
@@ -261,7 +262,7 @@ fn deleting_the_conversation_of_a_running_assistant_ends_it(cx: &mut TestAppCont
     let kept = scene.assistant.read_with(scene.cx, |a, _| a.kept());
     show_new(scene.cx);
     scene.assistant.update(scene.cx, |a, cx| {
-        assert_eq!(a.at_work(), Some((&*id, true)));
+        assert_eq!(a.at_work(), Some((&*id, Stand::Waiting)));
         a.remove(&id, cx);
         assert_eq!(a.at_work(), None);
     });
@@ -269,6 +270,37 @@ fn deleting_the_conversation_of_a_running_assistant_ends_it(cx: &mut TestAppCont
     assert_eq!(on_disk(), []);
     assert!(!scene.did());
     assert!(scene.assistant.read_with(scene.cx, |a, _| a.kept()) > kept);
+}
+
+#[gpui::test]
+fn a_conversation_says_whether_its_assistant_waited_answered_or_was_stopped(cx: &mut TestAppContext) {
+    let _dir = history();
+    let stands = || asks::list().unwrap().talks.remove(0).stand;
+    for allowed in [false, true] {
+        let mut scene = Scene::command(COMMAND, cx);
+        let id = shown(scene.cx).unwrap();
+        let now = |scene: &mut Scene| {
+            scene
+                .assistant
+                .read_with(scene.cx, |a, _| a.at_work().map(|(_, stand)| stand))
+        };
+        assert_eq!(now(&mut scene), Some(Stand::Waiting));
+        scene.pass(EVERY * 2);
+        assert_eq!(stands(), Stand::Stopped, "as it is after a crash of sysman");
+        if allowed {
+            scene.press("card-allow");
+            scene.idle();
+            assert_eq!(now(&mut scene), Some(Stand::Answered));
+        }
+        scene
+            .assistant
+            .update(scene.cx, |a, cx| a.change(|assist| assist.close(), cx));
+        scene.until(|a| a.at_work().is_none());
+        scene.pass(EVERY);
+        let wanted = if allowed { Stand::Answered } else { Stand::Stopped };
+        assert_eq!(stands(), wanted);
+        asks::remove(&id).unwrap();
+    }
 }
 
 // A yes is only for what stands on the page: a card of another conversation cannot be read there.
@@ -280,11 +312,11 @@ fn a_card_is_allowed_only_on_the_page_of_its_own_conversation(cx: &mut TestAppCo
     let card = scene.assistant.read_with(scene.cx, |a, _| a.open_card().unwrap().id);
     show_new(scene.cx);
     ask_in_words("the screen flickers", scene.cx);
-    let there = |a: &Assistant| a.at_work().map(|(id, waits)| (id.to_owned(), waits));
+    let there = |a: &Assistant| a.at_work().map(|(id, stand)| (id.to_owned(), stand));
     let at_work = scene.assistant.read_with(scene.cx, |a, _| there(a));
     assert_eq!(
         at_work,
-        Some((id.clone(), true)),
+        Some((id.clone(), Stand::Waiting)),
         "it goes on while another one is read"
     );
     assert!(scene.cx.debug_bounds("card-allow").is_none());
@@ -522,7 +554,7 @@ fn the_sidebar_says_where_an_assistant_works_and_leads_back_to_it(cx: &mut TestA
     assert!(!scene.cx.update(WindowExt::has_active_dialog), "nothing would be lost");
     assert_eq!(shown(scene.cx), None);
     assert!(scene.assistant.read_with(scene.cx, |a, _| a.unfinished().is_some()));
-    press_label("there is no sound, Waits for your answer", scene.cx);
+    press_label("there is no sound, Waiting for you", scene.cx);
     assert_eq!(shown(scene.cx), Some(id));
     assert!(scene.waits());
 }
@@ -752,7 +784,9 @@ fn each_conversation_that_cannot_be_saved_is_told_and_none_is_lost(cx: &mut Test
     }
     let labels = labels(cx);
     assert!(
-        ["first", "second"].iter().all(|t| labels.iter().any(|l| l == t)),
+        ["first", "second"]
+            .iter()
+            .all(|t| labels.iter().any(|l| l.starts_with(&format!("{t}, ")))),
         "{labels:?}"
     );
     press_label("first", cx);

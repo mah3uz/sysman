@@ -10,13 +10,11 @@ use super::can_see::{heading, note as said_above, padded, spoken};
 use super::{Settings, group, group_title, row};
 use crate::data::agent::local::{Local, NAME, more_context};
 use crate::data::agent::need::{self, Assistant, State};
-use crate::data::desktop::Program;
 use crate::data::marks::clock;
 use crate::screens::processes::Icons;
 use crate::ui::assistants::local as model;
-use crate::ui::assistants::{Assistants, Connecting, assistants, how_to, one_of, press, steps};
+use crate::ui::assistants::{Assistants, Connecting, assistants, how_to, mark, one_of, press, steps};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::app_icon::{app_icon, no_app_icon};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::mark::{Tone, ToneColour as _, status};
@@ -207,7 +205,7 @@ impl Settings {
         let below = said.map(|text| caption_said(text, cx).into_any_element());
         let steps = open.then(|| steps(found, cx)).flatten();
         let below = below.into_iter().chain(steps.map(IntoElement::into_any_element));
-        let icon = app_icon(Program::new(&name.to_lowercase(), ""), &Icons::index(cx), CARD);
+        let icon = mark(name, CARD, cx);
         laid_out(found, icon, value, below.collect(), spoken_as, cx)
     }
 
@@ -282,7 +280,7 @@ impl Settings {
             warning,
             context,
         ];
-        let icon = no_app_icon(IconName::Monitor, CARD);
+        let icon = mark(NAME, CARD, cx);
         laid_out(found, icon, value, below.into_iter().flatten().collect(), spoken_as, cx)
     }
 

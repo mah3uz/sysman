@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use appmarks::{CARD_RADIUS_OVER_H, CARD_W_OVER_H, Look, card_svg_of};
 use gpui::{
-    AnyElement, App, Asset, DevicePixels, Div, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce,
-    Styled, SvgRenderer, SvgSize, Window, div, img, px, size, swap_rgba_pa_to_bgra,
+    AnyElement, App, Asset, DevicePixels, Div, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage,
+    RenderOnce, Styled, SvgRenderer, SvgSize, Window, div, img, px, size, swap_rgba_pa_to_bgra,
 };
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
@@ -119,6 +119,17 @@ impl RenderOnce for Own {
     }
 }
 
+/// How wide a card of this height is drawn, which is in whole pixels of the screen.
+pub fn card_width(height: f32, window: &Window) -> Pixels {
+    let (_, width) = in_pixels(height, window);
+    px(width / window.scale_factor())
+}
+
+fn in_pixels(height: f32, window: &Window) -> (f32, f32) {
+    let height = (f32::from(rem_px(height).to_pixels(window.rem_size())) * window.scale_factor()).round();
+    (height, (height * CARD_W_OVER_H).round())
+}
+
 /// As wide as a card, before a name in a list of names with cards that is of no program.
 pub fn room(height: f32) -> Div {
     div().flex_shrink_0().w(rem_px(height * CARD_W_OVER_H))
@@ -135,11 +146,10 @@ impl RenderOnce for AppIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scale = window.scale_factor();
         // whole pixels of the screen, or the drawing is smeared over the ones beside it
-        let height = (f32::from(rem_px(self.height).to_pixels(window.rem_size())) * scale).round();
-        let width = (height * CARD_W_OVER_H).round();
+        let (height, width) = in_pixels(self.height, window);
         let inner = (height * ICON).round();
         let place = |w: f32, h: f32| div().flex_shrink_0().w(px(w / scale)).h(px(h / scale));
-        let card = || place(width, height).debug_selector(|| "card".into());
+        let card = || place(width, height).debug_selector(|| "app-icon".into());
         let mut draw = |what, w, h| window.use_asset::<Drawn>(&Drawing(what, [w as u32, h as u32]), cx);
         let inside = match self.shown {
             Shown::Card(look) => {

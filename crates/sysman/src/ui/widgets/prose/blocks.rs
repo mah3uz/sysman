@@ -159,6 +159,17 @@ pub fn blocks(text: &str) -> Vec<Block> {
     all.into_iter().flat_map(|block| halved(text, block)).collect()
 }
 
+/// The blocks of a text that went on, of which `known` were found before. Only the last one can have changed.
+pub fn grown(known: &[Block], text: &str) -> Vec<Block> {
+    let whole = known.iter().rposition(|block| !block.goes_on).unwrap_or(0);
+    let from = known.get(whole).map_or(0, |block| block.range.start);
+    let more = blocks(&text[from..]).into_iter().map(|block| Block {
+        range: block.range.start + from..block.range.end + from,
+        ..block
+    });
+    known[..whole].iter().cloned().chain(more).collect()
+}
+
 /// A paragraph of one endless line is cut at spaces.
 fn halved(text: &str, block: Block) -> Vec<Block> {
     if block.range.len() <= 2 * MOST || block.kind != Kind::Text {
@@ -225,6 +236,16 @@ pub fn code(text: &str) -> (String, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_that_grows_is_cut_like_a_whole_one() {
+        let text = crate::data::assist::made_up::ANSWER;
+        let mut known = vec![];
+        for (at, _) in text.char_indices().step_by(7) {
+            known = grown(&known, &text[..at]);
+            assert_eq!(known, blocks(&text[..at]), "at {at}");
+        }
+    }
 
     fn cut(text: &str) -> Vec<(Kind, &str)> {
         blocks(text).into_iter().map(|b| (b.kind, &text[b.range])).collect()

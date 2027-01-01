@@ -13,7 +13,7 @@ use crate::data::why::unescape;
 use crate::screens::processes::Icons;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::app_icon::{RowLooks, card};
-use crate::ui::widgets::mark::badge;
+use crate::ui::widgets::mark::badge_said;
 use crate::ui::widgets::table::{self, absent_because, number};
 use crate::ui::widgets::timeline::{Span, spans};
 
@@ -318,23 +318,24 @@ impl table::Rows for UnitRows {
         let t = theme(cx);
         let took = u.length_us.map(time);
         match col {
-            Col::Name => div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem_px(6.))
-                .min_w_0()
-                .child(card(
-                    self.looks.of(row, Who::Unit(&u.name), &Icons::index(cx)),
-                    kind(&u.name).icon(),
-                    ICON,
-                ))
-                .child(div().min_w_0().truncate().child(display_name(&u.name)))
-                .children(
-                    self.in_chain(&u.name)
-                        .then(|| badge("chain", t.blue, cx).flex_shrink_0()),
-                )
-                .into_any_element(),
+            Col::Name => {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(6.))
+                    .min_w_0()
+                    .child(card(
+                        self.looks.of(row, Who::Unit(&u.name), &Icons::index(cx)),
+                        kind(&u.name).icon(),
+                        ICON,
+                    ))
+                    .child(div().min_w_0().truncate().child(display_name(&u.name)))
+                    .children(self.in_chain(&u.name).then(|| {
+                        badge_said("chain", "The end of the start waited for this", t.blue, cx).flex_shrink_0()
+                    }))
+                    .into_any_element()
+            }
             Col::When => {
                 let (from, to) = self.axis.bar(u.start_us, u.length_us);
                 let took = took.map_or_else(|| "not finished".into(), |took| format!("took {took}"));

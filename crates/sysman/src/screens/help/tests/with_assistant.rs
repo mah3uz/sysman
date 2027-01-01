@@ -589,3 +589,35 @@ fn an_assistant_that_works_only_in_a_terminal_can_be_given_what_sysman_found(cx:
         .read_with(scene.cx, |a, _| a.offer.as_ref().unwrap().whole());
     assert_eq!(copied(scene.cx), whole);
 }
+
+#[gpui::test]
+fn an_answer_is_copied_as_it_was_written_and_only_once_it_is_all_there(cx: &mut TestAppContext) {
+    let mut scene = Scene::picture("writing", cx);
+    assert!(!scene.has("help-copy-answer"), "more of it comes");
+    let first = asked(&scene.shell, scene.cx)[0].clone();
+    scene.assistant.update(scene.cx, |a, cx| {
+        a.clear(cx);
+        a.made_up("formatted", &first, cx);
+    });
+    settle(scene.cx);
+    scene.press("help-copy-answer");
+    let copied = scene.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.ends_with(made_up::ANSWER.trim()), "{copied}");
+}
+
+#[gpui::test]
+fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut TestAppContext) {
+    let mut scene = Scene::picture("book", cx);
+    assert!(!scene.has("help-newest"), "it is at the end");
+    let over = gpui::point(px(640.), px(400.));
+    scene.cx.simulate_event(gpui::ScrollWheelEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(3000.))),
+        ..Default::default()
+    });
+    settle(scene.cx);
+    assert!(scene.has("help-newest"));
+    scene.press("help-newest");
+    settle(scene.cx);
+    assert!(!scene.has("help-newest"));
+}

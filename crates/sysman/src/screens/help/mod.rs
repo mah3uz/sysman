@@ -7,6 +7,7 @@ mod changed;
 mod connect;
 mod earlier;
 mod files;
+mod flow;
 mod history;
 mod kept;
 mod offer;
@@ -750,6 +751,29 @@ fn pop_out(cx: &App) -> Button {
         .on_click(|_, _, cx| windows::pop_out(cx))
 }
 
+impl Help {
+    fn newest(&self, cx: &Context<Self>) -> Div {
+        let go = button("help-newest", "Newest", cx)
+            .accessibility_label("Go to the newest")
+            .debug_selector(|| "help-newest".into())
+            .icon(Icon::new(IconName::ArrowDown))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.page.to_newest();
+                cx.notify();
+            }));
+        let t = theme(cx);
+        let ground = div().rounded(t.sub_radius).bg(t.window).shadow_md().child(go);
+        div()
+            .absolute()
+            .bottom(rem_px(10.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(ground)
+    }
+}
+
 impl Render for Help {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
@@ -815,7 +839,8 @@ impl Render for Help {
                     .flex_1()
                     .min_h_0()
                     .child(list(self.page.list.clone(), rows).size_full())
-                    .vertical_scrollbar(&self.page.list),
+                    .vertical_scrollbar(&self.page.list)
+                    .children(self.page.is_behind().then(|| self.newest(cx))),
             )
             .child(foot);
         let history = sidebar::showing(&left, cx).then(|| self.history.clone().into_any_element());

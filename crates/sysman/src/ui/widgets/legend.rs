@@ -1,7 +1,8 @@
 use gpui::{
-    App, Background, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    Styled, div, px,
+    App, Background, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, div, px,
 };
+use gpui_base::TestSupportExt as _;
 
 use crate::ui::theme::{rem_px, theme};
 
@@ -34,6 +35,11 @@ pub fn square(fill: impl Into<Background>) -> Div {
 
 /// "Average (15 s)" line swatch and "Recorded range" band swatch, under every trend chart.
 pub fn legend(width_s: i64, cx: &App) -> impl IntoElement {
+    legend_of(&[], width_s, cx)
+}
+
+/// [`legend`] that also names the lines, for a chart that names them nowhere else.
+pub fn legend_of(lines: &[(Hsla, &str)], width_s: i64, cx: &App) -> Div {
     let t = theme(cx);
     let step = if width_s < 60 {
         format!("{width_s} s")
@@ -45,9 +51,18 @@ pub fn legend(width_s: i64, cx: &App) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
-        .gap(rem_px(16.))
+        .flex_wrap()
+        .gap_x(rem_px(16.))
         .text_size(t.body)
         .text_color(t.text_secondary)
+        .children(lines.iter().map(|&(colour, name)| {
+            let name = SharedString::from(name.to_owned());
+            item(line(colour), name.clone())
+                .id(name.clone())
+                .role(Role::Label)
+                .aria_label(name)
+                .test_support()
+        }))
         .child(item(line(t.text_secondary), format!("Average ({step})")))
         .child(item(band(t.text_secondary.opacity(0.3)), "Recorded range"))
 }
@@ -68,4 +83,32 @@ pub fn series(
         .text_size(t.body)
         .font_features(t.numbers.clone())
         .child(div().flex_shrink_0().text_color(t.text_secondary).child(value.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext, Window};
+
+    use super::*;
+    use crate::ui::theme::{Appearance, TextSize, install};
+    use crate::ui::widgets::met;
+
+    struct Keys;
+
+    impl Render for Keys {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            legend_of(&[(gpui::red(), "Download")], 15, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn a_legend_with_lines_names_each_of_them(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Keys);
+        let said: Vec<String> = met(cx).iter().filter_map(|e| e.label().map(str::to_owned)).collect();
+        assert_eq!(said, ["Download"]);
+    }
 }

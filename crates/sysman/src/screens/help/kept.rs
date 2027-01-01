@@ -52,6 +52,7 @@ enum Job {
     Remove(String),
     RemoveAll(Sender<Result<usize, String>>),
     Rename(String, String),
+    Pin(String, bool),
     Over(Sender<()>),
 }
 
@@ -74,7 +75,7 @@ impl Job {
     fn of(&self) -> Option<&str> {
         match self {
             Self::Save(talk) => Some(talk.id()),
-            Self::Read(id) | Self::Remove(id) | Self::Rename(id, _) => Some(id),
+            Self::Read(id) | Self::Remove(id) | Self::Rename(id, _) | Self::Pin(id, _) => Some(id),
             Self::RemoveAll(_) | Self::Over(_) => None,
         }
     }
@@ -99,6 +100,7 @@ impl Job {
                 Done::AllRemoved
             }
             Self::Rename(id, title) => Done::Changed(asks::rename(&id, &title)),
+            Self::Pin(id, pinned) => Done::Changed(asks::pin(&id, pinned)),
             Self::Over(tell) => {
                 tell.try_send(()).ok();
                 return None;
@@ -241,6 +243,10 @@ impl Desk {
 
     pub fn rename(&self, id: &str, title: &str) {
         self.put(Job::Rename(id.to_owned(), title.to_owned()));
+    }
+
+    pub fn pin(&self, id: &str, pinned: bool) {
+        self.put(Job::Pin(id.to_owned(), pinned));
     }
 }
 

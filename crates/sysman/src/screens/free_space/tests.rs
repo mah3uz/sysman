@@ -801,3 +801,21 @@ fn a_row_keeps_its_height_whatever_its_age_is(cx: &mut TestAppContext) {
         assert!(heights.iter().all(|h| *h == heights[0]), "{width}: {heights:?}");
     }
 }
+
+#[gpui::test]
+fn every_part_of_the_space_line_is_named_free_included(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    let said = scene.texts();
+    for name in [
+        "Everything else",
+        "Comes back by itself",
+        "You only lose the past",
+        "Look first",
+        "Free",
+    ] {
+        assert!(
+            said.lines().any(|l| l.starts_with(&format!("{name} · "))),
+            "{name} in {said}"
+        );
+    }
+}

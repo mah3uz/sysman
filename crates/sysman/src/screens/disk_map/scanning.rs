@@ -10,13 +10,14 @@ use gpui::{App, Context, Div, IntoElement, ParentElement, Styled, Window, div, p
 use super::kinds::{file_icon, tint};
 use super::level::rest;
 use super::page::{Row, bar as path_line, bubbles_side, list_side, row};
-use super::space::{Part, bar, filesystem_of};
+use super::space::{bar, filesystem_of};
 use super::{DiskMap, compact};
 use crate::charts::bubbles::{Bubble, Bubbles, Show, bubbles, own};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{Scan, Top};
 use crate::screens::disk::item;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::meter::Part;
 use crate::ui::widgets::rows;
 use crate::ui::widgets::state;
 use crate::ui::widgets::text::{footnote, mono};

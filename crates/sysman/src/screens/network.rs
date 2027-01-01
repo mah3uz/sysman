@@ -49,7 +49,7 @@ use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::layout;
-use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::legend::legend_of;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{caption_label, expand, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -579,7 +579,7 @@ impl Network {
                     .y(YScale::Zero)
                     .height(px(CHART_HEIGHT)),
             )
-            .child(legend(self.width_s, cx))
+            .child(legend_of(&[(t.green, "Download"), (t.red, "Upload")], self.width_s, cx))
             .child(
                 div()
                     .text_size(t.caption)
@@ -1082,6 +1082,7 @@ impl Network {
                 .y(YScale::Zero)
                 .height(px(ADAPTER_CHART_HEIGHT)),
         )
+        .child(legend_of(&[(t.green, "Download"), (t.red, "Upload")], self.width_s, cx))
     }
 
     fn configuration(&self, cx: &App) -> impl IntoElement {

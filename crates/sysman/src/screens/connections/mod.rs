@@ -47,7 +47,7 @@ use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::ToneColour as _;
-use crate::ui::widgets::mark::{Tone, status};
+use crate::ui::widgets::mark::{Tone, status, status_said};
 use crate::ui::widgets::range::{self, Ranges, Scope, picked};
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::save::{Export, export_button};
@@ -57,6 +57,7 @@ use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sideb
 use crate::ui::widgets::state::{RESTART, State, banner, command, needs_newer, reading, state};
 use crate::ui::widgets::table::{self as grid, Held, Rows, Table};
 use crate::ui::widgets::tally::{tallies, tally};
+use crate::ui::widgets::text::said;
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector as panel};
 
@@ -993,6 +994,10 @@ impl Connections {
         };
         status_bar(cx)
             .child(status(tone.colour(t), text).flex_shrink_0())
+            .when(self.page == Page::Ready, |d| {
+                d.child(status_said(t.green, "Just opened").flex_shrink_0())
+                    .child(div().flex_shrink_0().child(said("Faded: just closed")))
+            })
             .child(div().flex_1())
             .when(self.page == Page::Ready, |d| {
                 d.child(

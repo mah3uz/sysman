@@ -13,11 +13,12 @@ use crate::data::agent::local::NAME as LOCAL;
 use crate::data::assist::{Choice, none_found, report};
 use crate::data::logs::names::Names;
 use crate::ui::assistants::local::{called, lacks};
-use crate::ui::assistants::one_of;
+use crate::ui::assistants::{mark, one_of};
 use crate::ui::settings;
 use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::answer::{headline, part, step};
+use crate::ui::widgets::answer::{headline, headline_of, part, step};
+use crate::ui::widgets::app_icon::TITLE;
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::hairline_top;
@@ -331,12 +332,8 @@ impl Help {
             })
             .children(self.tray(window, cx).map(|tray| tray.px(rem_px(4.)).pt(rem_px(4.))))
             .child(actions().ml_0().children(self.adding(true, cx)));
-        let title = headline(
-            IconName::Share,
-            t.blue,
-            format!("What you share with {}", self.in_full(&offer.choice, cx)),
-            cx,
-        );
+        let title = format!("What you share with {}", self.in_full(&offer.choice, cx));
+        let title = headline_of(mark(name, TITLE, cx), title, cx);
         frame(cx)
             .id("help-offer")
             .child(title.when(narrow, |d| d.flex_wrap()).children(pick))
