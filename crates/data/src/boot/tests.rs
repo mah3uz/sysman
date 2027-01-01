@@ -1,7 +1,9 @@
+use jiff::tz::TimeZone;
 use journal::packages::{Action, Manager};
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::*;
+use crate::changes::packages_tests::{dnf4, dnf5};
 
 struct Fake {
     manager: Vec<(&'static str, u64)>,
@@ -278,4 +280,58 @@ fn package_changes_are_listed_with_the_boot_that_followed_them() {
     let names: Vec<_> = boots[1].changes.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["between"]);
     assert!(boots[0].changes.is_empty());
+}
+
+#[test]
+fn fedora_and_opensuse_history_is_read_and_listed_with_the_boot_that_followed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    dnf4(dir.path());
+    dnf5(dir.path());
+    let t = "strftime('%s', '2026-03-03 09:00:00')";
+    // the same transaction in both databases is listed once
+    rusqlite::Connection::open(dir.path().join("var/lib/dnf/history.sqlite"))
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO trans VALUES (4, {t}, {t} + 5, 1);
+             INSERT INTO rpm VALUES (9, 'pipewire', 0, '1.4', '1', 'noarch'), (10, 'pipewire', 0, '1.2', '1', 'x86_64');
+             INSERT INTO trans_item (trans_id, item_id, action, state) VALUES (4, 9, 7, 1), (4, 10, 2, 1);"
+        ))
+        .unwrap();
+    let zypp = dir.path().join("var/log/zypp");
+    std::fs::create_dir_all(&zypp).unwrap();
+    std::fs::write(
+        zypp.join("history-20260302"),
+        "2026-03-01 09:00:00|install|Mesa|24.1-1|x86_64||repo|aa|\n",
+    )
+    .unwrap();
+    std::fs::write(
+        zypp.join("history"),
+        "2026-03-03 10:00:00|command|root@host|'zypper' 'dup'|\n\
+         2026-03-03 10:00:01|install|Mesa|24.2-1|x86_64||repo|aa|\n",
+    )
+    .unwrap();
+
+    let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_microsecond() as u64;
+    let history = packages::read_history_under(dir.path(), at("2026-03-02T00:00:00Z"), &TimeZone::UTC);
+    let managers: Vec<_> = history.iter().map(|t| t.manager).collect();
+    assert_eq!(managers, [Manager::Dnf, Manager::Dnf, Manager::Dnf, Manager::Zypp]);
+    assert_eq!(history[3].command.as_deref(), Some("zypper dup"));
+    assert_eq!(history[3].changes[0].action, Action::Upgraded);
+    assert_eq!(history[3].changes[0].old.as_deref(), Some("24.1-1"));
+
+    let boot = |t: &str, id| entry(at(t), id, "0", "1", "");
+    let mut boots = recorded(&[boot("2026-03-02T00:00:00Z", "a"), boot("2026-03-04T00:00:00Z", "b")]);
+    add_changes(&mut boots, &history);
+    for name in ["mesa-dri-drivers", "pipewire", "Mesa"] {
+        assert!(boots[1].changes.iter().any(|c| c.name == name), "{name}");
+    }
+
+    std::fs::create_dir_all(dir.path().join("run")).unwrap();
+    std::fs::write(dir.path().join("run/ostree-booted"), "").unwrap();
+    assert!(
+        packages::read_history_under(dir.path(), 0, &TimeZone::UTC)
+            .iter()
+            .all(|t| t.manager != Manager::Dnf),
+        "an image's databases tell how it was built"
+    );
 }

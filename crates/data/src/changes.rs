@@ -2,6 +2,8 @@ mod ends;
 mod files;
 pub(super) mod kernel;
 mod packages;
+#[cfg(test)]
+pub(crate) use packages::tests as packages_tests;
 mod run;
 pub(super) mod units;
 

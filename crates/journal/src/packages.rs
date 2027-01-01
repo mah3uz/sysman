@@ -1,4 +1,8 @@
-//! Package-manager history from pacman, dpkg and apt logs, grouped into transactions.
+//! Package-manager history from pacman, dpkg, apt and zypper logs and dnf's databases, grouped into transactions.
+
+pub mod dnf;
+mod version;
+mod zypp;
 
 use std::fs;
 use std::io::Read;
@@ -8,11 +12,16 @@ use anyhow::Result;
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
 
+pub use version::order;
+pub use zypp::{Zypp, zypp_lines};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manager {
     Pacman,
     Dpkg,
     Apt,
+    Dnf,
+    Zypp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,13 +319,37 @@ fn apt_change(action: Action, entry: &str) -> Option<Change> {
     })
 }
 
-/// Reads whichever of pacman, dpkg and apt history exist on this machine; transactions that
-/// ended before `since_us` are dropped.
+/// Reads whichever of pacman, dpkg, apt, dnf and zypper history exist on this machine; transactions
+/// that ended before `since_us` are dropped.
 pub fn read_history(since_us: u64) -> Result<Vec<Transaction>> {
-    Ok(read_history_in(Path::new("/var/log"), since_us, &TimeZone::system()))
+    Ok(read_history_under(Path::new("/"), since_us, &TimeZone::system()))
 }
 
-/// [`read_history`] from the logs under `log_dir`, with dpkg and apt times read in `tz`.
+/// [`read_history`] on the system under `root`.
+pub fn read_history_under(root: &Path, since_us: u64, tz: &TimeZone) -> Vec<Transaction> {
+    let mut all = read_history_in(&root.join("var/log"), since_us, tz);
+    // an image's databases tell how the image was built, not what changed on this computer
+    if root.join("run/ostree-booted").exists() {
+        return all;
+    }
+    let [new, mut old] = dnf::HISTORIES.map(|(path, sql)| {
+        let found = dnf::read(&root.join(path), sql, since_us, u64::MAX);
+        found.ok().flatten().map(|f| f.transactions).unwrap_or_default()
+    });
+    old.retain(|o| {
+        let same = |n: &Transaction| {
+            o.start_us <= n.end_us && o.end_us >= n.start_us && o.changes.iter().all(|c| n.changes.contains(c))
+        };
+        !new.iter().any(same)
+    });
+    all.extend(new);
+    all.extend(old);
+    all.retain(|t| t.end_us >= since_us);
+    all.sort_by_key(|t| t.start_us);
+    all
+}
+
+/// The text logs under `log_dir`, with dpkg, apt and zypper times read in `tz`.
 pub fn read_history_in(log_dir: &Path, since_us: u64, tz: &TimeZone) -> Vec<Transaction> {
     let mut all = Vec::new();
     if let Some(text) = read_text(&log_dir.join("pacman.log")) {
@@ -333,6 +366,7 @@ pub fn read_history_in(log_dir: &Path, since_us: u64, tz: &TimeZone) -> Vec<Tran
     dpkg.retain(|d| !apt.iter().any(|a| d.start_us <= a.end_us && d.end_us >= a.start_us));
     all.extend(dpkg);
     all.extend(apt);
+    all.extend(zypp::parse_zypp(&rotated_texts(&log_dir.join("zypp"), "history"), tz));
     all.retain(|t| t.end_us >= since_us);
     all.sort_by_key(|t| t.start_us);
     all
@@ -347,11 +381,12 @@ fn rotated_texts(dir: &Path, base: &str) -> Vec<String> {
         .filter(|e| {
             let n = e.file_name();
             let n = n.to_string_lossy();
-            n == base || n.strip_prefix(base).is_some_and(|s| s.starts_with('.'))
+            n == base || n.strip_prefix(base).is_some_and(|s| s.starts_with(['.', '-']))
         })
         .map(|e| e.path())
         .collect();
-    paths.sort();
+    // oldest first, as zypper's earlier versions come from the lines before
+    paths.sort_by_key(|p| (p.file_name().is_some_and(|n| n == base), p.clone()));
     paths.iter().filter_map(|p| read_text(p)).collect()
 }
 
@@ -360,6 +395,12 @@ fn read_text(path: &Path) -> Option<String> {
     let bytes = if path.extension().is_some_and(|e| e == "gz") {
         let mut plain = Vec::new();
         flate2::read::MultiGzDecoder::new(bytes.as_slice())
+            .read_to_end(&mut plain)
+            .ok()?;
+        plain
+    } else if path.extension().is_some_and(|e| e == "xz") {
+        let mut plain = Vec::new();
+        lzma_rust2::XzReader::new(bytes.as_slice(), true)
             .read_to_end(&mut plain)
             .ok()?;
         plain

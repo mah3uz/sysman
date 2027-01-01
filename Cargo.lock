@@ -7244,6 +7244,7 @@ dependencies = [
  "libc",
  "libloading",
  "lzma-rust2",
+ "rusqlite",
  "serde_json",
  "sysman-redact",
  "tempfile",

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-pub(super) fn order(a: &str, b: &str) -> Ordering {
+pub fn order(a: &str, b: &str) -> Ordering {
     let ((ae, av, ar), (be, bv, br)) = (split(a), split(b));
     ae.cmp(&be).then_with(|| part(av, bv)).then_with(|| part(ar, br))
 }
