@@ -385,7 +385,7 @@ impl Boot {
         let length = length.map_or_else(SharedString::default, |us| time(us).into());
         let lane = lane("boot-phases", label, length, bars, (before, after), cx);
         let (from, to) = axis.seconds();
-        let ticks = second_ticks(from, to, room);
+        let ticks = second_ticks(from, to, room - before - after);
         let drawn = (to > from && !boot.phases.is_empty()).then(|| {
             div()
                 .flex()

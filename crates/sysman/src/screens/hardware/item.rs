@@ -168,12 +168,14 @@ fn pane(icon: IconName, title: &str, aside: Option<String>, cx: &App) -> Div {
     )
 }
 
-/// Panels two to a row; an odd last one spans the row.
+/// Panels two to a row, or one where the window is narrow; an odd last one spans the row.
 fn grid(panels: Vec<AnyElement>, gap: gpui::Pixels) -> Div {
     let mut out = div().flex().flex_col().gap(gap);
-    let mut it = panels.into_iter().peekable();
+    let mut it = panels
+        .into_iter()
+        .map(|p| div().flex().flex_1().min_w(rem_px(300.)).child(p));
     while let Some(a) = it.next() {
-        let row = div().flex().flex_row().gap(gap).child(a);
+        let row = div().flex().flex_row().flex_wrap().gap(gap).child(a);
         out = out.child(match it.next() {
             Some(b) => row.child(b),
             None => row,
@@ -475,6 +477,7 @@ impl Hardware {
         let copy_text = super::node_text(c, node);
         let header = frame(cx)
             .flex_row()
+            .flex_wrap()
             .items_start()
             .gap(rem_px(14.))
             .child(
@@ -494,7 +497,7 @@ impl Hardware {
                     .flex_col()
                     .gap(rem_px(5.))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(180.))
                     .child(
                         div()
                             .text_size(t.large)
