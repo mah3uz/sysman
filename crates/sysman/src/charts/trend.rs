@@ -490,6 +490,15 @@ impl TrendChart {
             let f = ((v - lo) / span).clamp(-0.02, 1.02) as f32;
             f32::from(plot.bottom()) - f32::from(plot.size.height) * f
         };
+        let apart = rem_px(line(AXIS)).to_pixels(rem);
+        let mut y_ticks: Vec<(Pixels, SharedString)> = Vec::new();
+        for &v in &ticks {
+            let y = px(y_of(v));
+            if y_ticks.last().is_none_or(|(last, _)| (*last - y).abs() >= apart) {
+                let label = self.y_label.map_or_else(|| self.unit.format(v), |f| f(v));
+                y_ticks.push((y, label.into()));
+            }
+        }
         let mut built = Built {
             key: (self.version, bounds, rem),
             plot,
@@ -505,15 +514,7 @@ impl TrendChart {
             marks: Vec::new(),
             sleeps: Vec::new(),
             rule_labels: Vec::new(),
-            y_ticks: ticks
-                .iter()
-                .map(|&v| {
-                    (
-                        px(y_of(v)),
-                        self.y_label.map_or_else(|| self.unit.format(v), |f| f(v)).into(),
-                    )
-                })
-                .collect(),
+            y_ticks,
             x_ticks: Vec::new(),
             lo,
             hi,
@@ -1135,7 +1136,7 @@ impl RenderOnce for TrendChart {
         let id = ElementId::Integer(Rc::as_ptr(&self.state) as usize as u64);
         let view = window.use_keyed_state(id, cx, |_, _| ChartView(None));
         let changed = self.state.borrow_mut().shown.replace(self.version) != Some(self.version);
-        let height = self.height;
+        let height = theme(cx).scaled(self.height / px(1.));
         let cursor = self.clone();
         // A changed chart is painted in its parent's view: its cached view would replay the old picture.
         let base = if changed {

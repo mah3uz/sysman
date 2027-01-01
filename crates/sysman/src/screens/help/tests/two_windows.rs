@@ -65,6 +65,22 @@ fn has_dialog(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::has_active_dialog)
 }
 
+#[gpui::test]
+fn a_text_size_chosen_while_both_are_open_is_drawn_in_both_at_once(cx: &mut TestAppContext) {
+    use crate::ui::theme::{Appearance, TextSize, install};
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    let mut small = small(cx);
+    let tall = |cx: &mut VisualTestContext| cx.debug_bounds("help-add-file").unwrap().size.height;
+    let before = [tall(cx), tall(&mut small)];
+    cx.update(|_, cx| install(Appearance::Dark, TextSize::Bigger, cx));
+    draw(cx);
+    draw(&mut small);
+    for (cx, before) in [&mut *cx, &mut small].into_iter().zip(before) {
+        assert!(tall(cx) > before * 1.1, "{before:?} became {:?}", tall(cx));
+    }
+}
+
 // Whoever asks in one window and looks at the other must not find an older question there, or an empty field.
 #[gpui::test]
 fn both_windows_show_the_same_question_answer_and_draft(cx: &mut TestAppContext) {
