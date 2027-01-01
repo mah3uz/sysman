@@ -877,6 +877,16 @@ fn memory() -> u64 {
 
 #[test]
 fn output_that_is_not_shown_is_not_kept() {
+    const ALONE: &str = "SYSMAN_TEST_MEMORY_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        // the other tests of this process use memory meanwhile
+        let name = format!("{PROGRAMS}::output_that_is_not_shown_is_not_kept");
+        let mut alone = Command::new(std::env::current_exe().unwrap());
+        let told = alone.args(["--exact", &name]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&told.stdout);
+        assert!(told.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
     let scene = Scene::working("large output that is not shown");
     let before = memory();
     assert_eq!(scene.turn().1, Stop::Finished);
