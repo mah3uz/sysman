@@ -234,6 +234,7 @@ impl Logs {
                             .text_size(t.body)
                             .font_weight(t.weight_semibold)
                             .line_clamp(3)
+                            .text_ellipsis()
                             .child(self.card_title(card)),
                     )
                     .child(

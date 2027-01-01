@@ -632,7 +632,8 @@ impl Shelf {
             .child(indent(
                 mono(text, cx)
                     .text_color(t.text.opacity(if gone { 0.6 } else { 0.8 }))
-                    .line_clamp(TEXT_LINES),
+                    .line_clamp(TEXT_LINES)
+                    .text_ellipsis(),
             ))
             .into_any_element()
     }

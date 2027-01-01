@@ -45,7 +45,7 @@ pub(super) const RUNS: usize = 12;
 const RUN_LINES: usize = 4;
 const NAMES: usize = 6;
 const ERRORS: usize = 3;
-const LINE_ROWS: usize = 3;
+const LINE_ROWS: usize = 6;
 const CHART_HEIGHT: f32 = 96.;
 /// Processes are recorded every ten seconds; a longer hole is one in which nothing ran.
 const GAP_S: f64 = 25.;
@@ -274,7 +274,7 @@ pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
             .flex_row()
             .gap(rem_px(7.))
             .child(row_mark_said(("service-line", i), tone, t).mt(rem_px(2.)))
-            .child(text.flex_1().min_w_0().line_clamp(LINE_ROWS))
+            .child(text.flex_1().min_w_0().line_clamp(LINE_ROWS).text_ellipsis())
             .child(
                 caption(when(l.t_us), cx)
                     .font_features(t.numbers.clone())
