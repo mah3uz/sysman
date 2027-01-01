@@ -26,7 +26,7 @@ No root is needed for any of them.
   what to try. Conversations are kept for 30 days, and a problem can be kept as a
   case with what helped.
 - **Go on with your own AI assistant,** if you like. You see what is sent before it
-  is sent, and each command and change it wants waits for your yes.
+  is sent. It works with your own settings and permissions, as in a terminal.
 - **Look back:** every chart, the processes and the log at any time that was
   recorded, with one time range for all screens.
 - **Processes and services:** what each is for, why it runs, what starts it, and why
@@ -217,7 +217,7 @@ already have, after showing each file and asking. `sysmanctl agent remove` takes
 it away again; pages you changed yourself are left alone.
 
 Ask can continue with an assistant that is on your computer: Claude, Codex,
-Gemini, OpenCode or goose. Settings, Assistants lists them, and **Connect** shows
+Gemini or Antigravity, OpenCode, goose or a local model. Settings, Assistants lists them, and **Connect** shows
 the one command that connects one; sysman installs nothing itself.
 `sysmanctl assistants` shows the same in a terminal, and
 `sysmanctl assistants first NAME` chooses the one that is used first.
