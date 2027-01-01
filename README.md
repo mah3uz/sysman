@@ -234,7 +234,6 @@ the one command that connects one; sysman installs nothing itself.
 | Conversations in Ask | `~/.local/share/sysman/asks/` (30 days after the last question) |
 | Cases | `~/.local/share/sysman/cases/` |
 | Runs of Run and Measure | `~/.local/share/sysman/measured.jsonl` |
-| Old texts of files that Ask changed | `~/.local/share/sysman/before-changes/` (30 days) |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
 | Service | `~/.config/systemd/user/sysmand.service` |
 

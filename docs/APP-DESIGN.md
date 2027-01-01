@@ -806,8 +806,10 @@ name. None found is a calm sentence, not a fault. Where one only has to be
 connected, "Connect" stands there and opens the same as in Settings. When it
 needs a sign-in, the command for that is there to copy, with "Try again".
 
-- *Before sending* says who gets it, what is sent and what the assistant can do,
-  with the whole first message to read and change. Nothing starts before "Send
+- *Before sending* says who gets it, what is sent and what the assistant can do:
+  it looks around by itself and asks before it changes something or opens a file
+  with keys or passwords. For Codex and Gemini it says instead that they can read
+  such files without asking. With it stands the whole first message to read and change. Nothing starts before "Send
   to …", also not when it is started again.
 - *The talk* is one list of rows, `help/page.rs`: who says it and when, steps as
   quiet lines that open, the answer as plain text whose links and marks are not
@@ -825,11 +827,15 @@ needs a sign-in, the command for that is there to copy, with "Try again".
   "Send" waits while one is read. A sent message keeps its tiles; what a stop
   brings back returns to the field with its files. Tests and made-up scenes never
   ask the real desktop.
-- *A card* asks one thing, others wait behind it. "No" always works. "Allow
-  once" works only when the card said what it says now, and stood still in
-  sight, for a second (`help/guard.rs`), and its end was on the screen. It never
-  has the keys by itself. All of a command is shown, wrapped; the card scrolls
-  inside and its buttons stay. A warning is never folded away.
+- *A card* asks one thing, others wait behind it. Reading has none; its steps
+  are the quiet lines. A change gets one, and so does what can't be told. One for
+  a file with keys or passwords is orange and says what it reads. One for what
+  can't be undone or ends the session is red, says what it does and offers no
+  lasting yes. The buttons are "No", the assistant's own wider ways ("Always
+  allow…", where it offers any) and "Allow once". All of a command is shown,
+  wrapped; the card scrolls inside and its buttons stay. After a yes the
+  assistant does it itself, and for administrator rights the desktop's own window
+  asks for the password.
 - *An end* says why, what may still run and what can be done now. A new question
   or closing the window asks first while a card waits or a command runs. Another
   tab does not end the talk: `help/assistant.rs` holds it, and the screen depends
