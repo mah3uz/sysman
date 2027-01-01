@@ -92,7 +92,7 @@ const paths = [
               recognised.
             </p>
             <p class="mt-3">
-              Your conversations in Ask are kept for 30 days after the last question, with the lines of the log that an
+              Your conversations in Ask are kept for 30 days after the last question, and a pinned one until you delete or unpin it, with the lines of the log that an
               answer shows. Passwords are taken out as far as sysman recognises them. Settings, Storage turns this off.
             </p>
             <p class="mt-3">
@@ -106,14 +106,14 @@ const paths = [
           <summary>Which assistants work with Ask, and what can they do?</summary>
           <div class="answer">
             <p>
-              Claude, Codex, Gemini or Antigravity, OpenCode (2.5 or newer), goose (1.40 or newer) or a model on this
+              Claude, Codex, Gemini or Antigravity (1.5 or newer), OpenCode (2.5 or newer), goose (1.40 or newer) or a model on this
               computer (through OpenCode, with Ollama, LM Studio or llama.cpp). None is needed. An assistant works with your own settings, as in a terminal. It can read
               logs, settings and the state of services without asking. Before it changes something, or opens a file that can
               hold keys or passwords, a card shows you what it wants: No, Allow once and, if the assistant offers it, Always
               allow. For a step that needs an administrator, your
               desktop’s own password window opens, and sysman never sees the password.
               Codex, Gemini and Antigravity can open files with keys or passwords without a card; sysman tells you so before
-              you send.
+              you send. Some versions of Antigravity have also changed files without asking.
             </p>
           </div>
         </details>
@@ -179,7 +179,7 @@ const paths = [
             <p>
               Linux on x86-64 with systemd, on AMD or Intel processors and NVIDIA, AMD or Intel graphics.
               The app needs a Wayland or X11 session with Vulkan. There are packages for Arch, Debian 12 or
-              newer and Ubuntu 22.04 or newer, and an install script for other distributions.
+              newer and Ubuntu 22.04 or newer, a flake for NixOS, and an install script for other distributions.
             </p>
             <p class="mt-3">
               Crash reports come from systemd-coredump, which Debian and Ubuntu do not install by default;

@@ -57,7 +57,8 @@ import Topic from '../Topic.vue'
     <p>
       The assistant can read logs, settings and the state of services without asking. Before it changes something, a card
       shows you the command or the change. So it does before the assistant opens a file that can hold keys or passwords, such
-      as SSH keys or <code>.env</code>; Codex, Gemini and Antigravity can open those without a card. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
+      as SSH keys or <code>.env</code>; Codex, Gemini and Antigravity can open those without a card, and some versions of
+      Antigravity have changed files without asking. <b>No</b> refuses. <b>Allow once</b> lets it happen this one time. <b>Always
       allow</b> is there if the assistant offers it, but not for a step
       that can’t be undone, such as deleting a folder, or that restarts the computer: that card is red and says so.
     </p>
@@ -70,8 +71,8 @@ import Topic from '../Topic.vue'
 
   <Topic id="files">
     <p>
-      Add a text file or a picture to your message with the paper clip, by pasting it, or by dragging it into the window. You
-      see what is sent. A message takes up to 8 text files and 4 pictures (PNG, JPEG or WebP).
+      Add a text file or a picture to your message with the paper clip, by pasting it, or by dragging it into the window.
+      Where your desktop can take a screenshot, <b>Take a screenshot</b> adds one. You see what is sent. A message takes up to 8 text files and 4 pictures (PNG, JPEG or WebP).
     </p>
     <p>
       sysman takes the passwords it recognises out of text files. It can’t do that in a picture, so look at a screenshot

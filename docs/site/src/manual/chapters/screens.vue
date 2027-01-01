@@ -9,7 +9,7 @@ const screens = [
   ['Explorer', '7', 'Any recorded reading as a chart, several beside each other, at any time that was recorded. Good for seeing what happened together.'],
   ['Ask', '8', 'Say what is wrong and get the likely cause. Findings lists what sysman noticed by itself, and Cases the problems you kept.'],
   ['GPU', '9', 'Use, memory, power, temperature and clocks of each graphics card, and what each program uses of it.'],
-  ['Energy', '', 'Where the power goes. On a laptop also the charge, the time left and the health of the battery.'],
+  ['Energy', '', 'Where the power goes. On a laptop also the charge, the time left, the health of the battery and, where the hardware tells it, what the whole computer draws.'],
   ['Hardware', '', 'All that is in the computer, with a search. Good when someone asks which parts you have.'],
 ]
 </script>

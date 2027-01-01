@@ -18,7 +18,7 @@ export const screens = [
     label: 'Services',
     title: 'What runs in the background, and what failed',
     text: 'Failed services come first, each with its reason and its last log lines, and start, stop and restart are there too. Scheduled lists every timer and cron job with when it ran and how that went. Startup lists all that starts by itself, and Boot Time says what the last start spent its time on.',
-    alt: 'The Services screen with the failed backup service selected: its last log lines say that the backup drive had no space left, above the buttons Ask about this, Start and Clear failure.',
+    alt: 'The Services screen with the failed backup service selected: its last log lines say that the backup drive had no space left.',
   },
   {
     id: 'logs',
@@ -81,13 +81,13 @@ export const screens = [
     label: 'GPU',
     title: 'Every GPU, whoever made it',
     text: 'Use, memory, power against its limit, temperature, clocks and video engines of each one, with the PCIe link, why it slows down, and what each program uses.',
-    alt: 'The GPU screen with an NVIDIA and an AMD GPU to choose from: cards for use, power, memory, temperature, clock and video, and a chart of the last 30 minutes with a render that used all of it.',
+    alt: 'The GPU screen with an NVIDIA and an AMD GPU to choose from: cards for use, power, memory, temperature, clock and video, and a chart of the last 30 minutes with a render that kept it busy.',
   },
   {
     id: 'energy',
     label: 'Energy',
     title: 'Where the watts go',
-    text: 'Power measured at the processor and each GPU, drawn as a flow from the wall to the parts and the programs that use them. On a laptop: charge, draw, time left and the health of the battery. Wireless mice and headsets show their charge too.',
+    text: 'Power measured at the processor and each GPU, drawn as a flow from the wall to the parts and the programs that use them. On a laptop: charge, draw, time left and the health of the battery, and what the whole computer draws where the hardware tells it. Wireless mice and headsets show their charge too.',
     alt: 'The Energy screen: power of the processor and two GPUs, a flow from the wall socket through them to the programs that use the processor most, and the charge of a wireless mouse.',
   },
   {

@@ -145,7 +145,7 @@ const helper = `sudo systemctl enable --now sysman-helper`
           <CodeBlock v-reveal="200" class="mt-4" :code="helper" />
           <p class="mt-4 text-sm text-subtle">On NixOS, set <span class="inline-code">services.sysman.helper.enable = true;</span> instead and rebuild.</p>
           <p class="mt-4 text-sm text-subtle">
-            The socket is open to the <span class="inline-code">wheel</span> group on Arch and to
+            The socket is open to the <span class="inline-code">wheel</span> group on Arch and NixOS, and to
             <span class="inline-code">sudo</span> on Debian and Ubuntu. Add yourself to it if you are not
             in it, and log in again.
           </p>
@@ -155,7 +155,7 @@ const helper = `sudo systemctl enable --now sysman-helper`
           <Shot
             id="access"
             loading="lazy"
-            alt="Settings, Access: “What sysman can see” lists the collector, the helper, the system log, crash reports, notifications, program and connection history and the graphics card, each with what it is for and that it is on."
+            alt="Settings, Access: “What sysman can see” lists the collector, the helper, the system log, crash reports, notifications, program history and connection history, each with what it is for and that it is on."
             class="shot h-auto w-full"
           />
           <figcaption class="mt-3 text-center text-xs text-subtle">Settings → Access says what sysman can read, and what is missing.</figcaption>

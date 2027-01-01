@@ -7,12 +7,12 @@ const ask = [
   { text: 'It says what to try. It restarts only your own services, and asks first.', dot: 'bg-ok' },
   { text: 'Keep an answer as a case. When the same trouble comes back, it shows what helped last time.', dot: 'bg-violet' },
   { text: 'If it finds nothing, it says what it looked at and what it could not read.', dot: 'bg-warn' },
-  { text: 'Earlier conversations are in a sidebar to search, rename or delete. You can turn keeping them off.', dot: 'bg-cool' },
+  { text: 'Earlier conversations are in a sidebar to search, rename, pin or delete. You can turn keeping them off.', dot: 'bg-cool' },
 ]
 
 const assistant = [
   { text: 'Before anything is sent you see who gets it, all that is in it, and can change it.', dot: 'bg-accent' },
-  { text: 'It looks around by itself. Before it changes something or opens a file with keys or passwords, it asks you.', dot: 'bg-ok' },
+  { text: 'It looks around by itself. Before it changes something or opens a file with keys or passwords, it asks you. Codex, Gemini and Antigravity can open such files without asking.', dot: 'bg-ok' },
   { text: 'Settings, Assistants shows one command to copy. sysman installs nothing and holds no account.', dot: 'bg-cool' },
   { text: 'Passwords that sysman recognises are taken out of what it sends.', dot: 'bg-violet' },
 ]
@@ -65,7 +65,7 @@ const checks = [
   { name: 'Secure Boot', found: 'is on', dot: 'bg-ok' },
 ]
 
-const sources = ['Kernel', 'Hardware', 'Services', 'Apps', 'Scheduled jobs', 'Sign-ins', 'Boot and power', 'Crashes', 'Packages']
+const sources = ['Kernel', 'Hardware', 'Services', 'Apps', 'Scheduled', 'Sign-ins', 'Boot & power', 'Crashes', 'Packages']
 
 const findings = [
   { text: 'Crashes, folded per program, and OOM kills', dot: 'bg-hot' },
