@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::card::{Card, CardState};
+use crate::agent::local::NAME as LOCAL;
 use crate::agent::need::sign_in;
 use crate::agent::{Kind, Step, Trouble};
 
@@ -68,6 +69,14 @@ pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
             ),
             said,
         ),
+        // It needs neither an account nor a network.
+        Trouble::NeedsLogin(said) | Trouble::NoNetwork(said) | Trouble::Failed(said) if name == LOCAL => with(
+            Notice::new(
+                "The model on this computer reported a problem",
+                "Look whether its server still runs and has enough memory for it, then try again.",
+            ),
+            said,
+        ),
         Trouble::NeedsLogin(said) => with(not_signed_in(name, sign_in(name)), said),
         Trouble::NoNetwork(said) => with(no_network_now(name), said),
         Trouble::Failed(said) => with(
@@ -96,6 +105,11 @@ pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
         Trouble::DoesNotAsk => Notice::new(
             format!("{name} would not ask before it acts"),
             "sysman only works with an assistant that asks first, so it was ended.",
+        ),
+        Trouble::OtherModel => Notice::new(
+            "The model on this computer would not be the one to answer",
+            "OpenCode would use, or could use, another model, which may be far from this computer. So it was ended, and \
+             nothing was sent.",
         ),
         Trouble::ActsThrough(other) => Notice::new(
             format!("{name} would let another assistant do the work"),

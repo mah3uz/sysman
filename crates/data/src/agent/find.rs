@@ -14,6 +14,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use super::local;
 use super::need::OLDEST_NODE;
 use crate::assist::secret;
 
@@ -108,6 +109,15 @@ static KNOWN: &[Known] = &[
         modes: &["default"],
         ..PLAIN
     },
+    // `antigravity` is the desktop app, which opens a window when it is run.
+    Known {
+        name: "Antigravity",
+        program: "agy",
+        args: &["acp"],
+        modes: &["default"],
+        oldest: "1.5",
+        ..PLAIN
+    },
     Known {
         name: "OpenCode",
         program: "opencode",
@@ -138,11 +148,10 @@ fn claude() -> Value {
 }
 
 /// Settings that it reads after those of the user.
-const OPENCODE: &str = "OPENCODE_CONFIG_CONTENT";
+pub(super) const OPENCODE: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// It has no mode that asks, and a permission that asks would undo what the user denies. This policy does not.
 fn opencode(set: Option<&str>) -> String {
-    let automatic = |resource: &str, effect: &str| json!({ "action": "experimental.tool.auto", "resource": resource, "effect": effect });
     let mut settings = set
         .and_then(|set| serde_json::from_str::<Value>(&without_comments(set)).ok())
         .filter(Value::is_object)
@@ -151,13 +160,14 @@ fn opencode(set: Option<&str>) -> String {
         Value::Array(policies) => policies,
         _ => vec![],
     };
-    policies.extend([
-        automatic("*", "deny"),
-        automatic("glob:*", "allow"),
-        automatic("external_directory:*", "allow"),
-    ]);
+    policies.extend(asking());
     settings["policies"] = policies.into();
     settings.to_string()
+}
+
+pub(super) fn asking() -> [Value; 3] {
+    [("*", "deny"), ("glob:*", "allow"), ("external_directory:*", "allow")]
+        .map(|(resource, effect)| json!({ "action": "experimental.tool.auto", "resource": resource, "effect": effect }))
 }
 
 /// OpenCode also takes JSON with comments and with a comma after the last of a list.
@@ -189,6 +199,8 @@ pub enum Missing {
     Unasked,
     /// What connects it is there, but not the Node.js that runs it.
     Node,
+    /// Of a model on this computer: why it can't be used.
+    Model(local::Lack),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +211,8 @@ pub struct Launch {
     pub(super) modes: Vec<String>,
     pub(super) meta: Option<Value>,
     pub(super) acts_through: bool,
+    /// The one model that it may use, as it names it itself.
+    pub(super) only: Option<String>,
 }
 
 #[cfg(any(test, debug_assertions, feature = "test-support"))]
@@ -212,6 +226,7 @@ impl Launch {
             modes: vec![],
             meta: None,
             acts_through: false,
+            only: None,
         }
     }
 }
@@ -321,38 +336,43 @@ fn can_run(file: &Path) -> bool {
 
 /// Without `ask` no program is run.
 pub(super) fn look(folders: &[PathBuf], ask: Option<Duration>) -> Vec<Agent> {
+    KNOWN.iter().filter_map(|known| agent(known, folders, ask)).collect()
+}
+
+pub(super) fn one(name: &str, folders: &[PathBuf], ask: Option<Duration>) -> Option<Agent> {
+    agent(known(name)?, folders, ask)
+}
+
+fn agent(known: &Known, folders: &[PathBuf], ask: Option<Duration>) -> Option<Agent> {
     let place = |name: &str| place(name, folders);
-    let hosted = KNOWN.iter().filter_map(|known| {
-        let own = place(known.program);
-        let speaks = known.adapter.map_or_else(|| own.clone(), &place);
-        let program = own.clone().or_else(|| speaks.clone())?;
-        let decides = !known.oldest.is_empty() || known.takes.is_some() && own.is_some() && speaks.is_some();
-        let version = ask
-            .filter(|_| decides)
-            .and_then(|within| version(&program, folders, within));
-        let hosting = match (speaks, known.adapter) {
-            (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
-            (Some(_), _) if !known.oldest.is_empty() && ask.is_none() => Err(Missing::Unasked),
-            (Some(_), _) if parts(version.as_deref().unwrap_or_default()) < parts(known.oldest) => {
-                Err(Missing::Newer(known.oldest))
-            }
-            (Some(speaks), Some(_)) if is_for_node(&speaks) && !has_node(speaks.parent(), folders, ask) => {
-                Err(Missing::Node)
-            }
-            (Some(speaks), _) => {
-                // One that did not say its version is still better than none.
-                let own = own.filter(|_| version.as_deref().is_none_or(|version| fits(known, version)));
-                Ok(launch(known, speaks, own.as_deref(), folders))
-            }
-        };
-        Some(Agent {
-            name: known.name,
-            program,
-            version,
-            hosting,
-        })
-    });
-    hosted.collect()
+    let own = place(known.program);
+    let speaks = known.adapter.map_or_else(|| own.clone(), &place);
+    let program = own.clone().or_else(|| speaks.clone())?;
+    let decides = !known.oldest.is_empty() || known.takes.is_some() && own.is_some() && speaks.is_some();
+    let version = ask
+        .filter(|_| decides)
+        .and_then(|within| version(&program, folders, within));
+    let hosting = match (speaks, known.adapter) {
+        (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
+        (Some(_), _) if !known.oldest.is_empty() && ask.is_none() => Err(Missing::Unasked),
+        (Some(_), _) if parts(version.as_deref().unwrap_or_default()) < parts(known.oldest) => {
+            Err(Missing::Newer(known.oldest))
+        }
+        (Some(speaks), Some(_)) if is_for_node(&speaks) && !has_node(speaks.parent(), folders, ask) => {
+            Err(Missing::Node)
+        }
+        (Some(speaks), _) => {
+            // One that did not say its version is still better than none.
+            let own = own.filter(|_| version.as_deref().is_none_or(|version| fits(known, version)));
+            Ok(launch(known, speaks, own.as_deref(), folders))
+        }
+    };
+    Some(Agent {
+        name: known.name,
+        program,
+        version,
+        hosting,
+    })
 }
 
 fn fits(known: &Known, version: &str) -> bool {
@@ -416,6 +436,7 @@ fn launch(known: &Known, program: PathBuf, own: Option<&Path>, folders: &[PathBu
         modes: known.modes.iter().map(|&m| m.to_owned()).collect(),
         meta: known.meta.map(|make| make()),
         acts_through: known.acts_through,
+        only: None,
     }
 }
 
@@ -524,6 +545,30 @@ mod tests {
     }
 
     #[test]
+    fn both_of_google_are_listed_and_its_desktop_app_is_never_run() {
+        let bin = tempfile::tempdir().unwrap();
+        program(bin.path(), "antigravity", ": > \"$0.ran\"; echo 2.43.1");
+        program(bin.path(), "gemini", "echo 0.74.1");
+        let names = || {
+            let found = search(&[bin.path().to_owned()]);
+            found
+                .into_iter()
+                .map(|a| (a.name, a.hosting.is_ok()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(), [("Gemini", true)]);
+        assert!(!bin.path().join("antigravity.ran").exists(), "it would open a window");
+        program(bin.path(), "agy", "echo 1.4.9");
+        assert_eq!(
+            names(),
+            [("Gemini", true), ("Antigravity", false)],
+            "it can't be hosted yet"
+        );
+        program(bin.path(), "agy", "echo 1.5.0");
+        assert_eq!(names(), [("Gemini", true), ("Antigravity", true)]);
+    }
+
+    #[test]
     fn a_connector_is_told_of_the_users_own_program_from_the_version_on_that_it_can_use() {
         let bin = tempfile::tempdir().unwrap();
         program(bin.path(), "claude-agent-acp", "");
@@ -614,6 +659,7 @@ mod tests {
         assert_eq!(of("Claude").modes, ["default"]);
         assert_eq!(of("Codex").modes, ["read-only"]);
         assert_eq!(of("Gemini").modes, ["default"]);
+        assert_eq!(of("Antigravity").modes, ["default"]);
         assert!(
             of("Gemini")
                 .args

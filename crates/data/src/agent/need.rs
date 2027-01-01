@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::find::{self, Agent, Missing, VERSION_TAKES};
+use super::local::{HOST, Lack, Local};
 
 /// The key in the app's settings for the one that Ask uses first; the value is an [`Assistant::name`].
 pub const FIRST: &str = "ask.assistant";
@@ -94,6 +95,14 @@ const KNOWN: &[Known] = &[
         offered: false,
     },
     Known {
+        name: "Antigravity",
+        maker: "Google",
+        page: "https://antigravity.google/docs/getting-started/?tab=cli",
+        sign_in: "agy",
+        package: None,
+        offered: true,
+    },
+    Known {
         name: "OpenCode",
         maker: "Anomaly",
         page: "https://opencode.ai/docs/",
@@ -125,6 +134,33 @@ pub fn look() -> Vec<Assistant> {
     look_in(&find::usual())
 }
 
+/// The model on this computer, in the same words as the others.
+pub fn of_local(local: &Local) -> Assistant {
+    let page = KNOWN.iter().find(|known| known.name == HOST).map(|known| known.page);
+    let (state, words, page) = match &local.agent.hosting {
+        Ok(_) => (State::Connected, None, None),
+        Err(Missing::Newer(oldest)) => (State::TooOld(oldest), Some(too_old(HOST, oldest)), page),
+        Err(Missing::Model(Lack::Host)) => (State::Absent, Some(Lack::Host.text()), page),
+        Err(Missing::Model(lack)) => (
+            State::NotConnected,
+            Some(format!("{}. {}", lack.title(), lack.text())),
+            None,
+        ),
+        Err(_) => (State::NotConnected, None, page),
+    };
+    Assistant {
+        name: local.agent.name,
+        maker: "this computer",
+        state,
+        program: Some(local.agent.program.clone()).filter(|program| !program.as_os_str().is_empty()),
+        step: words.map(|words| Step {
+            words,
+            command: None,
+            page,
+        }),
+    }
+}
+
 /// Whether what connects it is there. Runs nothing.
 pub fn connector_is_there(name: &str) -> bool {
     find::connector(name, &find::usual()).is_some()
@@ -154,7 +190,7 @@ fn state(agent: Option<&Agent>) -> Option<State> {
         Some(Err(Missing::Adapter(_))) => State::NotConnected,
         Some(Err(Missing::Node)) => State::NeedsNode,
         Some(Err(Missing::Newer(oldest))) => State::TooOld(oldest),
-        Some(Err(Missing::Unasked)) => return None,
+        Some(Err(Missing::Unasked | Missing::Model(_))) => return None,
     })
 }
 
@@ -312,6 +348,7 @@ mod tests {
             ("opencode", "2.7.0"),
             ("goose", "1.64.0"),
             ("gemini", "0.74.1"),
+            ("agy", "1.6.7"),
             ("node", "v22.0.0"),
             ("npm", "11.0.0"),
         ]);

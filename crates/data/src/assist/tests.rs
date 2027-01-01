@@ -11,6 +11,7 @@ use tempfile::TempDir;
 
 use super::desk::Begin;
 use super::*;
+use crate::agent::Trouble;
 use crate::agent::tests::{PATIENCE, launch};
 use crate::cause::Outcome as Found;
 
@@ -480,6 +481,7 @@ fn an_assistant_that_can_not_be_used_says_why_and_is_never_started() {
         (Missing::Node, "Node.js"),
         (Missing::Newer("2.5"), "2.5 and newer"),
         (Missing::Unasked, "once you use it"),
+        (Missing::Model(local::Lack::Gone), "choose another model"),
     ] {
         let choice = of(missing);
         assert!(choice.problem().unwrap().text.contains(says), "{choice:?}");
@@ -490,4 +492,47 @@ fn an_assistant_that_can_not_be_used_says_why_and_is_never_started() {
         shared[0].text.contains("have set up in OpenCode"),
         "the user is told who gets it"
     );
+}
+
+#[test]
+fn before_something_is_sent_it_is_said_what_is_known_against_an_assistant() {
+    let of = |name, hosting| {
+        Choice::of(agent::Agent {
+            name,
+            program: "/usr/bin/x".into(),
+            version: None,
+            hosting,
+        })
+    };
+    let said = |name| {
+        let shared = of(name, Ok(Launch::nowhere())).shared();
+        shared.into_iter().map(|s| s.text).collect::<Vec<_>>()
+    };
+    let antigravity = said("Antigravity");
+    assert!(antigravity[0].contains("Google"));
+    assert!(antigravity[2].contains("changed files without asking first"));
+    assert!(!said("Gemini")[2].contains("without asking first"));
+
+    let local = said(local::NAME);
+    assert!(local[0].starts_with("Nobody.") && local[2].contains("can still reach the internet"));
+    assert!(!local.concat().contains("account"), "{local:?}");
+    let old = of(local::NAME, Err(Missing::Newer("2.5")));
+    let problem = old.problem().unwrap();
+    assert!(
+        problem.title.contains("OpenCode") && problem.text.contains("Update OpenCode"),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn a_model_on_this_computer_is_never_told_to_sign_in_or_to_go_online() {
+    for trouble in [
+        Trouble::NeedsLogin("no".into()),
+        Trouble::NoNetwork("no".into()),
+        Trouble::Failed("no".into()),
+    ] {
+        let notice = words::notice(&trouble, local::NAME);
+        assert!(notice.text.contains("server still runs"), "{notice:?}");
+        assert_ne!(notice, words::notice(&trouble, "OpenCode"));
+    }
 }

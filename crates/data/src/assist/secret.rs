@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::shell::{Part, Script, Word};
+use crate::agent::local::NAME as LOCAL;
 
 /// What can hold passwords or keys, as Claude takes it too: `~` is the home and `//` the root of all files.
 pub(crate) const PLACES: &[&str] = &[
@@ -17,6 +18,7 @@ pub(crate) const PLACES: &[&str] = &[
     "~/.claude/.credentials.json",
     "~/.codex/auth.json",
     "~/.gemini/oauth_creds.json",
+    "~/.gemini/antigravity-cli/antigravity-oauth-token",
     "~/.local/share/opencode/auth.json",
     "~/.config/goose/secrets.yaml",
     "//etc/shadow",
@@ -57,8 +59,8 @@ const LISTS: &[&str] = &[
 
 /// Whether this assistant asks before it opens such a file, or is told here to do so.
 pub(super) fn covered(name: &str) -> bool {
-    // Codex reads in its sandbox and Gemini with its own tools, both without a question.
-    ["Claude", "OpenCode", "goose"].contains(&name)
+    // Codex reads in its sandbox, and Gemini and Antigravity with their own tools, all without a question.
+    ["Claude", "OpenCode", "goose", LOCAL].contains(&name)
 }
 
 /// The first of these files that is a secret, by its name or by where a link leads.

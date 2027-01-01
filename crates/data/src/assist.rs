@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::{env, thread};
 
 use super::agent::message::masked;
-use super::agent::{self, Answer as Reply, Launch, Message, Missing, Quote, Talk, Use, need, tree};
+use super::agent::{self, Answer as Reply, Launch, Message, Missing, Quote, Talk, Use, local, need, tree};
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
 pub use attach::{Attachment, Attachments, MOST_FILES};
@@ -56,7 +56,7 @@ impl Choice {
         let maker = match name {
             "Claude" => Some("Anthropic"),
             "Codex" => Some("OpenAI"),
-            "Gemini" => Some("Google"),
+            "Gemini" | "Antigravity" => Some("Google"),
             _ => None,
         };
         let launch = found.hosting.map_err(|missing| match missing {
@@ -65,7 +65,11 @@ impl Choice {
                 "One command in a terminal connects it. Settings, Assistants has it to copy.",
             ),
             Missing::Node => Notice::new(format!("{name} is not connected"), need::NEEDS_NODE),
-            Missing::Newer(version) => Notice::new(format!("This {name} is too old"), need::too_old(name, version)),
+            Missing::Newer(version) => {
+                let program = if name == local::NAME { local::HOST } else { name };
+                Notice::new(format!("This {program} is too old"), need::too_old(program, version))
+            }
+            Missing::Model(lack) => Notice::new(lack.title(), lack.text()),
             Missing::Unasked => Notice::new(
                 format!("{name} was not asked for its version yet"),
                 format!("Only some versions of {name} work with sysman. Ask finds out once you use it."),
@@ -98,7 +102,8 @@ pub fn choices() -> Vec<Choice> {
 pub fn none_found() -> Notice {
     Notice::new(
         "There is no assistant on this computer",
-        "sysman works without one. Once Claude, Codex, Gemini, OpenCode or goose is installed, sysman finds it by itself.",
+        "sysman works without one. Once Claude, Codex, Gemini, Antigravity, OpenCode or goose is installed, sysman finds it \
+         by itself.",
     )
 }
 

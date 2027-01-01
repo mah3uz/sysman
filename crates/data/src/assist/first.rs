@@ -2,6 +2,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::secret;
+use crate::agent::local::NAME as LOCAL;
 use crate::agent::{Message, Quote};
 use crate::cause::{Answer, Cause, Evidence, Outcome, Source, Try};
 
@@ -151,23 +152,45 @@ pub struct Shared {
 
 /// Who gets what is sent, in the middle of a sentence.
 pub(super) fn reader(name: &str, maker: Option<&str>) -> String {
+    if name == LOCAL {
+        return "nobody, it stays on this computer".to_owned();
+    }
     maker.map_or_else(|| format!("the model that you have set up in {name}"), str::to_owned)
 }
 
+/// What is known against it, to be said before something is sent to it.
+fn caution(name: &str) -> &'static str {
+    match name {
+        "Antigravity" => " Some versions of Antigravity have changed files without asking first.",
+        LOCAL => " Commands that it runs, such as ping or curl, can still reach the internet.",
+        _ => "",
+    }
+}
+
 pub(super) fn shared(name: &str, maker: Option<&str>) -> Vec<Shared> {
-    let who = maker.map_or_else(
-        || format!("The company whose model you have set up in {name}, through your own account there."),
-        |maker| format!("{maker}, the company behind {name}, through your own account there."),
-    );
-    let asks = if secret::covered(name) {
+    let covered = secret::covered(name);
+    let caution = caution(name);
+    let who = match maker {
+        _ if name == LOCAL => {
+            "Nobody. The model runs on this computer, and OpenCode passes your messages only to it.".to_owned()
+        }
+        Some(maker) => format!("{maker}, the company behind {name}, through your own account there."),
+        None => format!("The company whose model you have set up in {name}, through your own account there."),
+    };
+    let (name, first) = if name == LOCAL {
+        ("the model", "The model")
+    } else {
+        (name, name)
+    };
+    let asks = if covered {
         format!(
-            "{name} can look around by itself. Before it changes something or opens a file with keys or passwords, it \
-             asks you."
+            "{first} can look around by itself. Before it changes something or opens a file with keys or passwords, it \
+             asks you.{caution}"
         )
     } else {
         format!(
-            "{name} can look around by itself, also in files with keys or passwords. Before it changes something, it asks \
-             you."
+            "{first} can look around by itself, also in files with keys or passwords. Before it changes something, it asks \
+             you.{caution}"
         )
     };
     let say = |title, text| Shared { title, text };
@@ -192,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_file_with_keys_is_only_said_to_be_asked_for_where_it_is() {
-        for name in ["Claude", "Codex", "Gemini", "OpenCode", "goose"] {
+        for name in ["Claude", "Codex", "Gemini", "Antigravity", "OpenCode", "goose", LOCAL] {
             let said = &shared(name, None)[2].text;
             assert_eq!(
                 said.contains("also in files with keys"),

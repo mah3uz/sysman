@@ -92,6 +92,11 @@ fn fork_loop() {
     }
 }
 
+fn model(now: &str, offered: &[&str]) -> Value {
+    let offered = offered.iter().map(|value| json!({ "value": value, "name": value }));
+    json!({ "id": "model", "category": "model", "currentValue": now, "options": offered.collect::<Vec<_>>() })
+}
+
 struct Fake {
     out: File,
     lines: std::io::Lines<BufReader<std::io::Stdin>>,
@@ -193,10 +198,19 @@ impl Fake {
                         "has no model" => "",
                         _ => "openai",
                     };
+                    let mut options = vec![json!({ "id": "provider", "currentValue": provider })];
+                    match manner {
+                        "has the model" | "changes the model" => options.push(model("here/chosen", &["here/chosen"])),
+                        "has another model" => options.push(model("far/big", &["far/big"])),
+                        "could take another model" => {
+                            options.push(model("here/chosen", &["here/chosen", "far/big"]));
+                        }
+                        _ => {}
+                    }
                     json!({
                         "sessionId": "s",
                         "modes": { "currentModeId": "auto", "availableModes": modes },
-                        "configOptions": [{ "id": "provider", "currentValue": provider }],
+                        "configOptions": options,
                     })
                 }
                 "session/set_mode" => {
@@ -240,6 +254,15 @@ impl Fake {
                     self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "wider" }));
                     self.text("goes on");
                 }
+            }
+            "has the model" | "changes the model" => {
+                let to = if manner == "has the model" {
+                    "here/chosen"
+                } else {
+                    "far/big"
+                };
+                let options = json!([model(to, &[to])]);
+                self.update(json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
             }
             "plans" => {
                 self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }));
@@ -475,6 +498,7 @@ pub(crate) fn launch(manner: &str) -> Launch {
         modes: vec!["ask".into()],
         meta: None,
         acts_through: false,
+        only: None,
     }
 }
 
@@ -922,6 +946,28 @@ fn one_that_leaves_the_work_to_another_assistant_is_not_used() {
     assert!(matches!(through("has no model").ended(), Some(Trouble::NeedsLogin(_))));
     let scene = through("echo");
     scene.until(|e| matches!(e, Event::Ready));
+}
+
+#[test]
+fn nothing_is_sent_where_another_model_than_the_chosen_one_could_get_it() {
+    let scene = |manner: &str| {
+        let launch = Launch {
+            only: Some("here/chosen".into()),
+            ..launch(manner)
+        };
+        let scene = Scene::with(&launch, PATIENCE);
+        scene.talk().say(Message::new("go"));
+        scene
+    };
+    for manner in [
+        "echo",
+        "has another model",
+        "could take another model",
+        "changes the model",
+    ] {
+        assert_eq!(scene(manner).ended(), Some(Trouble::OtherModel), "{manner}");
+    }
+    assert_eq!(scene("has the model").turn().1, Stop::Finished);
 }
 
 #[test]

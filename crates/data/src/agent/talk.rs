@@ -73,6 +73,8 @@ pub enum Trouble {
     OtherVersion(u64),
     /// It could not be put, or did not stay, in the mode in which it asks first.
     DoesNotAsk,
+    /// It would use, or could use, another model than the one on this computer.
+    OtherModel,
     /// It would leave the work to this other assistant, which asks nobody here.
     ActsThrough(String),
 }
@@ -691,6 +693,13 @@ impl Session {
                 if self.launch.acts_through {
                     has_model(result)?;
                 }
+                let models = options(result)
+                    .filter(|option| option["id"] == "model")
+                    .collect::<Vec<_>>();
+                if self.launch.only.is_some() && models.is_empty() {
+                    return Err(Trouble::OtherModel);
+                }
+                self.keeps_model(&models)?;
                 if self.launch.modes.is_empty() {
                     self.ready();
                     return Ok(());
@@ -761,15 +770,26 @@ impl Session {
             }
             "current_mode_update" => return self.stays(update["currentModeId"].as_str()),
             "config_option_update" => {
-                let options = update["configOptions"].as_array().map_or(&[][..], Vec::as_slice);
-                let mode = options.iter().filter(|o| o["id"] == "mode" || o["category"] == "mode");
-                for option in mode {
+                self.keeps_model(&options(update).filter(|o| o["id"] == "model").collect::<Vec<_>>())?;
+                for option in options(update).filter(|o| o["id"] == "mode" || o["category"] == "mode") {
                     self.stays(Some(option["currentValue"].as_str().unwrap_or_default()))?;
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Settings that it did not take would leave it with a model of its maker, far from this computer.
+    fn keeps_model(&self, models: &[&Value]) -> Going {
+        let Some(only) = &self.launch.only else {
+            return Ok(());
+        };
+        let fits = |model: &&Value| {
+            let offered = model["options"].as_array();
+            model["currentValue"] == **only && offered.is_some_and(|all| all.iter().all(|o| o["value"] == **only))
+        };
+        models.iter().all(fits).then_some(()).ok_or(Trouble::OtherModel)
     }
 
     /// Before it was set, an agent may still report the mode that it woke up in. One that only plans changes nothing.
@@ -894,10 +914,13 @@ impl Session {
     }
 }
 
+fn options(of: &Value) -> impl Iterator<Item = &Value> {
+    of["configOptions"].as_array().into_iter().flatten()
+}
+
 /// Some of what goose takes for a model is another assistant, which acts by the rules that it has itself.
 fn has_model(session: &Value) -> Going {
-    let options = session["configOptions"].as_array().map_or(&[][..], Vec::as_slice);
-    let provider = options.iter().find(|option| option["id"] == "provider");
+    let provider = options(session).find(|option| option["id"] == "provider");
     let assistant =
         |name: &str| name.ends_with("-acp") || ["claude-code", "codex", "cursor-agent", "gemini-cli"].contains(&name);
     match provider.and_then(|provider| provider["currentValue"].as_str()) {
