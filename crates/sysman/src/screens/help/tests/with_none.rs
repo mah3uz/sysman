@@ -198,6 +198,7 @@ fn what_is_shown_no_more_is_waited_for_no_more(cx: &mut TestAppContext) {
     assert!(!bare.fake.is_quiet(bare.cx));
     click("help-assistant-close", bare.cx);
     assert!(bare.fake.is_quiet(bare.cx));
+    bare.cx.simulate_resize(size(px(1280.), px(1400.)));
     open(question("there is no sound"), bare.cx);
     bare.connect();
     assert!(!bare.fake.is_quiet(bare.cx));

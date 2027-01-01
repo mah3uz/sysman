@@ -10,8 +10,7 @@ use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::mark::{Tone, dot, row_mark_said};
 use crate::ui::widgets::panel::caption_label;
-use crate::ui::widgets::rows::cell;
-use crate::ui::widgets::text::{body_said, footnote_said, mono, said};
+use crate::ui::widgets::text::{body_to_select, footnote_to_select, to_select};
 
 /// What was found, in one sentence; callers add how sure that is.
 pub fn headline(icon: IconName, tint: Hsla, text: impl Into<SharedString>, cx: &App) -> Div {
@@ -33,7 +32,7 @@ pub fn headline_of(front: impl IntoElement, text: impl Into<SharedString>, cx: &
                 .min_w_0()
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
-                .child(said(text)),
+                .child(to_select(text)),
         )
 }
 
@@ -57,7 +56,7 @@ pub fn bullet(text: impl Into<SharedString>, cx: &App) -> Div {
         .items_start()
         .gap(rem_px(9.))
         .child(dot(theme(cx).faint, 4.).mt(rem_px(8.)))
-        .child(body_said(text, cx).min_w_0())
+        .child(body_to_select(text, cx).min_w_0())
 }
 
 /// A thing to do or that was done and what it means; its button goes in at the end.
@@ -78,8 +77,8 @@ pub fn step(first: bool, title: impl Into<SharedString>, detail: impl Into<Share
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(body_said(title, cx).font_weight(t.weight_medium))
-                .when(!detail.is_empty(), |d| d.child(footnote_said(detail, cx))),
+                .child(body_to_select(title, cx).font_weight(t.weight_medium))
+                .when(!detail.is_empty(), |d| d.child(footnote_to_select(detail, cx))),
         )
 }
 
@@ -92,18 +91,30 @@ pub fn log_line(
 ) -> Div {
     let t = theme(cx);
     let (at, from, text) = (at.into(), from.into(), text.into());
+    let quiet = |width: f32| {
+        div()
+            .flex_shrink_0()
+            .w(rem_px(width * BODY))
+            .text_color(t.text_secondary)
+    };
     let mark = SharedString::from(format!("log-line/{at}/{from}/{text}"));
     div()
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .gap(rem_px(10.))
         .text_size(t.caption)
         .font_features(t.numbers.clone())
         .child(row_mark_said(mark, tone, t))
-        .child(cell(at, 4.75 * BODY, cx))
-        .child(cell(from, 7. * BODY, cx).truncate())
-        .child(mono(text, cx).flex_1().min_w_0().truncate())
+        .child(quiet(4.75).child(to_select(at)))
+        .child(quiet(7.).child(to_select(from)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_family(t.mono.clone())
+                .child(to_select(text)),
+        )
 }
 
 pub fn log_lines(lines: impl IntoIterator<Item = Div>) -> AnyElement {

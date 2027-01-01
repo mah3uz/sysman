@@ -6,6 +6,10 @@
   at, among them the line of Free Up Space, the lines of two-coloured charts, a sleep in any chart, and connections just
   opened or closed. Table heads with short words say what they stand for, a dash says why where it is known, cut text
   is shown whole, and the legends of Boot Time and Scheduled stay in a narrow window.
+- **Ask reads like a chat:** your questions stand in bubbles, and answers show their headings, lists, tables, warnings and
+  coloured code, each block with a copy button. Any text can be selected and copied, sysman's own answers too. A button copies
+  a whole answer, and the menu of a conversation all of it, as Markdown. Text flows in as it is written, and the mark of the assistant stands beside its name. An answer loads nothing from the
+  network, and a link opens only when you click it.
 - **Laptops:** sysman now records what the whole computer draws, each battery's watts, the screen's brightness and how
   long the processor slept deeply, each where the hardware gives it (contributed by Airradda). Energy shows them on a
   laptop, and Explorer has a chart for each.

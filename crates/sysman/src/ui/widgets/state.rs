@@ -8,7 +8,7 @@ use crate::ui::shell::resting;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline_bottom;
-use crate::ui::widgets::text::said;
+use crate::ui::widgets::text::{said, to_select};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -131,7 +131,7 @@ pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
             .bg(t.card)
             .font_family(t.mono.clone())
             .text_size(t.caption)
-            .child(said(text.clone()))
+            .child(to_select(text.clone()))
             .into_any_element(),
         named(Button::new(text.clone()), "Copy the command")
             .ghost()

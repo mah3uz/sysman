@@ -53,7 +53,7 @@ const PINNED: &str = "Pinned";
 const EMPTY: &str = "Ask something like “why is it slow?”, and you can come back to it here.";
 const EMPTY_OFF: &str = "Ask something like “why is it slow?”.";
 const NOT_FOUND: &str = "No conversation has these words.";
-const MENU: &str = "Rename, pin or delete";
+const MENU: &str = "Rename, pin, copy or delete";
 const OFF: &str = "New conversations are not kept.";
 
 /// The user chose a conversation or a new one, and wants to write.
@@ -578,6 +578,7 @@ impl History {
             })
             .detach();
             let ((renames, renamed), (pins, to_pin), (deletes, deleted)) = (of(&id), of(&id), of(&id));
+            let (copies, copied) = of(&id);
             m.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
                 renames
                     .update(cx, |this, cx| this.start_renaming(&renamed, window, cx))
@@ -591,6 +592,11 @@ impl History {
                     .ok();
                 }),
             )
+            .item(PopupMenuItem::new("Copy conversation").on_click(move |_, _, cx| {
+                copies
+                    .update(cx, |this, cx| this.assistant.update(cx, |a, cx| a.copy(&copied, cx)))
+                    .ok();
+            }))
             .separator()
             .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
                 deletes

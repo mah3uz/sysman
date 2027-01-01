@@ -9,6 +9,7 @@ use crate::ui::theme::sizes::{self, CAPTION};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::prose;
 
 /// A longer line goes on in the next row, so that no row is slow to draw.
 const ROW_BYTES: usize = 1000;
@@ -270,8 +271,8 @@ pub fn line(n: usize, line: &Line, cx: &App) -> AnyElement {
             )
         })
         .child(div().flex_1().min_w_0().child(match line.text.is_empty() {
-            true => " ".into(),
-            false => line.text.clone(),
+            true => " ".into_any_element(),
+            false => prose::as_is(line.text.clone()).into_any_element(),
         }))
         .into_any_element()
 }

@@ -163,6 +163,9 @@ pub struct Line {
     pub by: By,
     pub text: String,
     pub at_us: u64,
+    /// What the assistant did, and not what it wrote.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub step: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

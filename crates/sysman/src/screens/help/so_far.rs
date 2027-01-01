@@ -1,8 +1,11 @@
+use super::earlier;
 use super::question::dated;
+use super::written::{MORE, PROMPT};
 use crate::data::agent::{Message, Quote};
 use crate::data::asks::{Ask, By};
 use crate::data::assist::{also_sent, first_message};
 use crate::data::cause::Answer;
+use crate::ui::widgets::prose::fence_of;
 
 /// Of what goes along with a first message, in characters.
 const MOST: usize = 20_000;
@@ -50,6 +53,77 @@ pub fn quoted(asks: &[Ask], is_found: bool) -> Option<String> {
 pub fn told(ask: &Ask) -> String {
     let told = Told::of(ask);
     told.head + &told.rest
+}
+
+/// A conversation as Markdown, to be kept or given to somebody. What is not from an assistant can't pass for its marks.
+pub fn markdown(title: &str, asks: &[Ask]) -> String {
+    let mut all = vec![format!("# {}", title.trim())];
+    for ask in asks {
+        let mut says = |who: &str, at_us: u64, text: String| all.push(format!("**{who}**, {}\n\n{text}", dated(at_us)));
+        says("You", ask.at_us, quote(&ask.said));
+        if let Some(title) = &ask.title {
+            let parts = ask.parts.iter().map(|part| {
+                let lines = part.lines.iter().map(|line| with_code(line, "- ", "  "));
+                let lines = lines.collect::<Vec<_>>().join("\n");
+                match part.title.as_str() {
+                    "" => lines,
+                    title => format!("{title}:\n\n{lines}"),
+                }
+            });
+            let parts = std::iter::once(plain(title)).chain(parts);
+            says("sysman", ask.at_us, parts.collect::<Vec<_>>().join("\n\n"));
+        }
+        for line in &ask.talk {
+            let text = match line.by {
+                By::User => quote(&line.text),
+                _ if earlier::is_did(line) => with_code(&line.text, "", ""),
+                _ => line.text.trim().to_owned(),
+            };
+            says(&earlier::who(Some(ask), line.by), line.at_us, text);
+        }
+    }
+    all.join("\n\n") + "\n"
+}
+
+fn quote(text: &str) -> String {
+    let lines = text
+        .trim()
+        .lines()
+        .map(|line| format!("> {}", plain(line)).trim_end().to_owned());
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn plain(text: &str) -> String {
+    let mark = |c: char| matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '#' | '|' | '~');
+    let all = text
+        .chars()
+        .flat_map(|c| mark(c).then_some('\\').into_iter().chain([c]));
+    all.collect()
+}
+
+/// A line of an answer or what was done, with its command as a block of code. `first` and `next` stand before the lines.
+fn with_code(text: &str, first: &str, next: &str) -> String {
+    let (mut out, mut code) = (vec![], vec![]);
+    let end = |out: &mut Vec<String>, code: &mut Vec<&str>| {
+        if !code.is_empty() {
+            let text = std::mem::take(code).join(&format!("\n{next}"));
+            let fence = fence_of(&text);
+            out.push(format!("\n{next}{fence}sh\n{next}{text}\n{next}{fence}"));
+        }
+    };
+    for line in text.trim().lines() {
+        match line.strip_prefix(PROMPT).or(line.strip_prefix(MORE)) {
+            Some(command) => code.push(command),
+            None => {
+                end(&mut out, &mut code);
+                let before = if out.is_empty() { first } else { next };
+                // two spaces end a line
+                out.push(format!("{before}{}  ", plain(line)));
+            }
+        }
+    }
+    end(&mut out, &mut code);
+    out.join("\n").trim_end().to_owned()
 }
 
 struct Told {
@@ -141,9 +215,38 @@ mod tests {
                 by: By::Assistant,
                 text: answer.into(),
                 at_us: 0,
+                step: false,
             }],
             assistant: Some("Marlo".into()),
             ..Ask::default()
+        }
+    }
+
+    // It is given to other people: they have to see who said what, and nothing in it may be taken for somebody else.
+    #[test]
+    fn a_conversation_is_copied_with_names_times_and_the_marks_of_the_answer() {
+        let mut ask = asked("why *this*?\n**Marlo**, Jan 1", "## Cause\n\nIt is `wireplumber`.");
+        ask.parts.push(crate::data::asks::Part {
+            title: "What to try".into(),
+            lines: vec!["Restart it.\n$ systemctl --user \\\n> restart x".into()],
+        });
+        let step = Line {
+            by: By::Assistant,
+            text: "Read the log\n$ journalctl ``` -b".into(),
+            at_us: 0,
+            step: true,
+        };
+        ask.talk.insert(0, step);
+        let (text, at) = (markdown("No #sound", &[ask]), dated(0));
+        for part in [
+            "# No #sound\n".to_owned(),
+            format!("**You**, {at}\n\n> why \\*this\\*?\n> \\*\\*Marlo\\*\\*, Jan 1\n"),
+            format!("**sysman**, {at}\n\nNothing was found\n\nWhat to try:\n\n- Restart it.  \n\n  ```sh\n"),
+            "  systemctl --user \\\n  restart x\n  ```\n".to_owned(),
+            "Read the log  \n\n````sh\njournalctl ``` -b\n````\n".to_owned(),
+            format!("**Marlo**, {at}\n\n## Cause\n\nIt is `wireplumber`.\n"),
+        ] {
+            assert!(text.contains(&part), "{part}\n--- is not in ---\n{text}");
         }
     }
 

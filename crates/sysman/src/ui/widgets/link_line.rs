@@ -34,12 +34,23 @@ pub fn link_line_of(
     text: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let t = theme(cx);
     let text = text.into();
+    link_line_with(id, front, text.clone(), text, cx)
+}
+
+/// As [`link_line_of`] with words that are drawn in a way of their own; `name` is what they say.
+pub fn link_line_with(
+    id: impl Into<ElementId>,
+    front: impl IntoIterator<Item = AnyElement>,
+    name: SharedString,
+    words: impl IntoElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(text.clone())
+        .aria_label(name)
         .flex()
         .flex_row()
         .items_center()
@@ -55,5 +66,5 @@ pub fn link_line_of(
         .hover(|d| d.bg(t.card_hover))
         .focus_visible(|d| d.border_color(t.blue))
         .children(front)
-        .child(div().flex_1().min_w_0().overflow_hidden().child(text))
+        .child(div().flex_1().min_w_0().overflow_hidden().child(words))
 }

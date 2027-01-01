@@ -501,6 +501,7 @@ pub fn install(appearance: Appearance, size: TextSize, cx: &mut App) {
         muted_foreground = theme.text_tertiary
     );
     cx.set_global(theme);
+    crate::ui::widgets::prose::install(cx);
     cx.refresh_windows();
 }
 

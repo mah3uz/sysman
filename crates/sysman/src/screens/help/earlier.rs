@@ -1,14 +1,15 @@
-use std::ops::Range;
-
 use gpui::{AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div};
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 
 use super::answer::{AROUND, ELSE_OUTSIDE, FROM_LOG, LOOKED_AT, TRIES, TRY_OUTSIDE, next};
+use super::cards;
+use super::page::{Text, bubble};
 use super::question::{self, full_day, split};
+use super::talk::{SENT_FIRST, drawn};
 use super::written::{MORE, PROMPT};
-use super::{CHECK_AGAIN, Help};
-use crate::data::asks::{About, Ask, By, Part};
+use super::{CHECK_AGAIN, Help, Open};
+use crate::data::asks::{About, Ask, By, Line, Part};
 use crate::data::cause::Sure;
 use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
@@ -20,7 +21,7 @@ use crate::ui::widgets::mark::{Tone, ToneColour as _, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::note;
 use crate::ui::widgets::state::to_copy;
-use crate::ui::widgets::text::{body_said, footnote_said, mono};
+use crate::ui::widgets::text::{body_to_select, footnote_to_select, to_select};
 
 impl Help {
     /// An answer of which only the text is left. Nothing in it does anything but copy.
@@ -51,19 +52,61 @@ impl Help {
         self.ask(said, question, None, cx);
     }
 
-    pub(super) fn said_then(&self, i: usize, line: usize, piece: &Range<usize>, cx: &App) -> AnyElement {
+    pub(super) fn said_then(&self, i: usize, line: usize, n: usize, cx: &App) -> AnyElement {
         let ask = self.assistant.read(cx).talk.text(i);
-        let Some(line) = ask.and_then(|ask| ask.talk.get(line)) else {
+        let Some(said) = ask.and_then(|ask| ask.talk.get(line)) else {
             return div().into_any_element();
         };
-        let text = line.text.get(piece.clone()).unwrap_or_default().trim_matches('\n');
-        match line.by {
-            By::Sysman => recorded(text, cx).into_any_element(),
-            By::User => body_said(text.to_owned(), cx)
-                .font_weight(theme(cx).weight_semibold)
-                .into_any_element(),
-            By::Assistant | By::Other => body_said(text.to_owned(), cx).into_any_element(),
+        match said.by {
+            By::User => bubble(said.text.trim().to_owned(), said.at_us, None, cx).into_any_element(),
+            _ => drawn(self.page.block(Text::Said(i, line), n, &said.text)),
         }
+    }
+
+    /// A step, an answered question or a note of a kept conversation: its first words, and all of it on a click.
+    pub(super) fn did_then(&self, i: usize, line: usize, cx: &Context<Self>) -> AnyElement {
+        let ask = self.assistant.read(cx).talk.text(i);
+        let Some(said) = ask.and_then(|ask| ask.talk.get(line)) else {
+            return div().into_any_element();
+        };
+        let (first, rest) = said.text.split_once('\n').unwrap_or((&said.text, ""));
+        // how a question to the user ended says more than that there was one
+        let ended = rest
+            .lines()
+            .next_back()
+            .filter(|l| said.by == By::Sysman && !is_command(l));
+        let (label, rest) = match ended {
+            Some(ended) => (ended, rest.strip_suffix(ended).unwrap_or(rest).trim_end()),
+            None => (first, rest),
+        };
+        let icon = match said.by {
+            By::User => IconName::Share,
+            By::Sysman if rest.is_empty() => IconName::Info,
+            _ if said.text.contains("(failed)") => IconName::X,
+            _ => IconName::Check,
+        };
+        let open = Open::Kept(i, line);
+        let text = body_to_select(label.to_owned(), cx).min_w_0();
+        let text = if rest.is_empty() { text } else { text.truncate() };
+        let line = self.quiet(open, Some(icon), text, label.to_owned(), !rest.is_empty(), cx);
+        let parts = || {
+            let bare = |l: &str| l.strip_prefix(PROMPT).or(l.strip_prefix(MORE)).unwrap_or(l).to_owned();
+            let (commands, others): (Vec<&str>, Vec<&str>) = rest.lines().partition(|l| is_command(l));
+            let text = |title: &'static str, all: Vec<&str>| {
+                let all: Vec<String> = all.into_iter().map(bare).collect();
+                (!all.is_empty()).then(|| cards::Part::text(title, &all.join("\n")))
+            };
+            let what = if said.by == By::User {
+                "What was sent"
+            } else {
+                "What it was about"
+            };
+            [text(what, others), text("The command", commands)]
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        self.opened(line, open, parts, cx)
     }
 
     pub(super) fn then(&self, cx: &App) -> AnyElement {
@@ -74,8 +117,8 @@ impl Help {
             .flex()
             .flex_col()
             .gap(rem_px(2.))
-            .child(body_said(day, cx).font_weight(theme(cx).weight_semibold))
-            .child(footnote_said(text, cx))
+            .child(body_to_select(day, cx).font_weight(theme(cx).weight_semibold))
+            .child(footnote_to_select(text, cx))
             .into_any_element()
     }
 
@@ -86,12 +129,28 @@ impl Help {
     }
 }
 
+fn is_command(line: &str) -> bool {
+    line.starts_with(PROMPT) || line.starts_with(MORE)
+}
+
+/// Whether a kept line is no text to be read, but what was done. Older ones don't say that it was a step.
+pub(super) fn is_did(line: &Line) -> bool {
+    match line.by {
+        By::Sysman => true,
+        By::User => line.text.starts_with(SENT_FIRST),
+        By::Assistant | By::Other => line.step || line.text.lines().nth(1).is_some_and(|l| l.starts_with(PROMPT)),
+    }
+}
+
 /// Who says `by` in a kept conversation.
-pub(super) fn who(ask: &Ask, by: By) -> SharedString {
+pub(super) fn who(ask: Option<&Ask>, by: By) -> SharedString {
     match by {
         By::User => "You".into(),
         By::Sysman => "sysman".into(),
-        By::Assistant | By::Other => ask.assistant.clone().unwrap_or_else(|| "Assistant".into()).into(),
+        By::Assistant | By::Other => ask
+            .and_then(|ask| ask.assistant.clone())
+            .unwrap_or_else(|| "Assistant".into())
+            .into(),
     }
 }
 
@@ -150,23 +209,16 @@ fn of_part(kept: &Part, cx: &App) -> Div {
             }))
         }
         FROM_LOG | AROUND => part.gap(rem_px(4.)).children(lines.map(|(n, line)| {
-            let line = mono(line.clone(), cx).text_size(theme(cx).caption);
+            let t = theme(cx);
+            let line = div()
+                .font_family(t.mono.clone())
+                .text_size(t.caption)
+                .child(to_select(line.clone()));
             div().id(("help-log", n)).child(line)
         })),
         "" | LOOKED_AT => {
-            part.children(lines.map(|(n, line)| div().id(("help-line", n)).child(body_said(line.clone(), cx))))
+            part.children(lines.map(|(n, line)| div().id(("help-line", n)).child(body_to_select(line.clone(), cx))))
         }
         _ => part.children(lines.map(|(n, line)| bullet(line.clone(), cx).id(("bullet", n)))),
     }
-}
-
-/// What sysman wrote down of what was asked for and how it went.
-fn recorded(text: &str, cx: &App) -> Div {
-    let rows = with_commands(&[text.to_owned()]).into_iter().enumerate();
-    div().flex().flex_col().children(rows.map(|(n, (says, command))| {
-        div()
-            .id(("help-recorded", n))
-            .children((!says.is_empty()).then(|| footnote_said(says, cx)))
-            .children(command.map(|text| to_copy(text, cx).py(rem_px(6.))))
-    }))
 }

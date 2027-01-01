@@ -99,6 +99,26 @@ pub fn card(shown: Shown, glyph: IconName, height: f32) -> AnyElement {
     AppIcon { shown, glyph, height }.into_any_element()
 }
 
+/// An icon of sysman's own, in its full colours.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, IntoElement)]
+pub enum Own {
+    Sysman(u8),
+    Ask(u8),
+}
+
+impl RenderOnce for Own {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (Self::Sysman(height) | Self::Ask(height)) = self;
+        let scale = window.scale_factor();
+        let side = (f32::from(rem_px(height.into()).to_pixels(window.rem_size())) * scale).round();
+        let drawn = window.use_asset::<Drawn>(&Drawing(What::Own(self), [side as u32; 2]), cx);
+        div()
+            .flex_shrink_0()
+            .size(px(side / scale))
+            .children(drawn.flatten().map(|drawn| img(drawn).size_full()))
+    }
+}
+
 /// How wide a card of this height is drawn, which is in whole pixels of the screen.
 pub fn card_width(height: f32, window: &Window) -> Pixels {
     let (_, width) = in_pixels(height, window);
@@ -165,6 +185,7 @@ impl RenderOnce for AppIcon {
 enum What {
     Card(Look),
     Icon(PathBuf),
+    Own(Own),
 }
 
 /// One look at one size in the screen's pixels, across and down.
@@ -176,6 +197,7 @@ impl Hash for Drawing {
         match &self.0 {
             What::Card(look) => (look.mark, look.colour, look.full_colour).hash(state),
             What::Icon(path) => path.hash(state),
+            What::Own(own) => own.hash(state),
         }
         self.1.hash(state);
     }
@@ -193,6 +215,8 @@ impl Asset for Drawn {
         async move {
             match what {
                 What::Card(look) => vector(&svg, card_svg_of(look, CARD[0], CARD[1])?.as_bytes(), size),
+                What::Own(Own::Sysman(_)) => vector(&svg, include_bytes!("../../../../../assets/logo.svg"), size),
+                What::Own(Own::Ask(_)) => vector(&svg, include_bytes!("../../../../../assets/logo-ask.svg"), size),
                 What::Icon(path) => {
                     let bytes = std::fs::read(path).ok()?;
                     match image::load_from_memory(&bytes) {

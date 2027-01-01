@@ -3,7 +3,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::text::said;
+use crate::ui::widgets::text::to_select;
 
 /// One thing worth saying, tinted by how much it matters; callers add what follows the text.
 pub fn callout(
@@ -41,13 +41,13 @@ fn say(row: Div, icon: IconName, tint: Hsla, title: SharedString, detail: Shared
                 div()
                     .text_size(t.body)
                     .font_weight(t.weight_semibold)
-                    .child(said(title)),
+                    .child(to_select(title)),
             )
             .child(
                 div()
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
-                    .child(said(detail)),
+                    .child(to_select(detail)),
             ),
     )
 }

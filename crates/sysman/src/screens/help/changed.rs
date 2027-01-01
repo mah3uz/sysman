@@ -1,4 +1,4 @@
-use gpui::{Context, Div, ParentElement, Styled, div, prelude::FluentBuilder};
+use gpui::{Context, Div, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
 use gpui_kit_assets::IconName;
 
 use super::answer::UNREAD;
@@ -11,11 +11,11 @@ use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::answer::{bullet, headline, part};
-use crate::ui::widgets::link_line::link_line;
+use crate::ui::widgets::link_line::{glyph, link_line_with};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
-use crate::ui::widgets::text::{body_said, footnote_said};
+use crate::ui::widgets::text::{body_to_select, footnote_to_select, is_selecting, to_select};
 use gpui::StatefulInteractiveElement;
 
 pub(super) const SHOWN: usize = 100;
@@ -122,10 +122,16 @@ impl Help {
         let t = theme(cx);
         let row = |(n, change): (usize, &&Change), id: &'static str| {
             let (tab, link) = screen(change);
-            link_line((id, n), icon(change.kind), t.text_secondary, says(change), cx)
-                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+            let text: SharedString = says(change).into();
+            let front = [glyph(icon(change.kind), t.text_secondary, cx)];
+            link_line_with((id, n), front, text.clone(), to_select(text), cx)
+                .on_click(move |_, window, cx| {
+                    if !is_selecting(window, cx) {
+                        navigate(tab, View::Main, link.clone(), cx);
+                    }
+                })
                 .child(
-                    footnote_said(format!("{}{}", by(change), when(change.when.to_us, c.now_us)), cx)
+                    footnote_to_select(format!("{}{}", by(change), when(change.when.to_us, c.now_us)), cx)
                         .flex_shrink_0()
                         .font_features(t.numbers.clone()),
                 )
@@ -140,7 +146,7 @@ impl Help {
             let whole = part(rest_title(first.is_empty()), cx)
                 .child(whole)
                 .when(hidden > 0, |d| {
-                    d.child(footnote_said(format!("And {hidden} more, in Logs."), cx))
+                    d.child(footnote_to_select(format!("And {hidden} more, in Logs."), cx))
                 });
             // a short list needs no opening
             if first.len() + rest.len() <= 12 {
@@ -157,7 +163,7 @@ impl Help {
         let note = "A fault that began after one of these may come from it. That alone does not prove it.";
         frame(cx)
             .child(headline(IconName::Calendar, Tone::Notice.colour(t), title(c), cx))
-            .when(!c.changes.changes.is_empty(), |d| d.child(body_said(note, cx)))
+            .when(!c.changes.changes.is_empty(), |d| d.child(body_to_select(note, cx)))
             .children(first_lines)
             .children(rest)
             .children(settings)

@@ -12,6 +12,7 @@ use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::prose;
 use crate::ui::widgets::state;
 use crate::ui::widgets::text::{caption, caption_said, pair, said};
 
@@ -164,15 +165,31 @@ pub fn facts_card(cx: &App) -> Div {
 
 #[track_caller]
 pub fn fact(label: impl Into<SharedString>, value: impl Into<SharedString>, label_width: f32, cx: &App) -> Div {
+    let value: SharedString = value.into();
+    fact_with(label.into(), &value, value.clone(), label_width, cx)
+}
+
+/// [`fact`] whose value can be selected.
+pub fn fact_to_select(
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    label_width: f32,
+    cx: &App,
+) -> Div {
+    let value: SharedString = value.into();
+    let text = prose::as_is(value.clone());
+    fact_with(label.into(), &value, text, label_width, cx)
+}
+
+fn fact_with(label: SharedString, value: &str, drawn: impl IntoElement, label_width: f32, cx: &App) -> Div {
     let t = theme(cx);
-    let (label, value): (SharedString, SharedString) = (label.into(), value.into());
-    let row = pair(&label, &value)
+    let row = pair(&label, value)
         .flex()
         .flex_row()
         .gap(rem_px(8.))
         .text_size(t.body)
         .child(div().w(rem_px(label_width)).text_color(t.text_secondary).child(label))
-        .child(div().flex_1().min_w_0().font_features(t.numbers.clone()).child(value));
+        .child(div().flex_1().min_w_0().font_features(t.numbers.clone()).child(drawn));
     div().child(row)
 }
 

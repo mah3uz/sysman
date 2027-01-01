@@ -589,3 +589,86 @@ fn an_assistant_that_works_only_in_a_terminal_can_be_given_what_sysman_found(cx:
         .read_with(scene.cx, |a, _| a.offer.as_ref().unwrap().whole());
     assert_eq!(copied(scene.cx), whole);
 }
+
+#[gpui::test]
+fn an_answer_is_copied_as_it_was_written_and_only_once_it_is_all_there(cx: &mut TestAppContext) {
+    let mut scene = Scene::picture("writing", cx);
+    assert!(!scene.has("help-copy-answer"), "more of it comes");
+    let first = asked(&scene.shell, scene.cx)[0].clone();
+    scene.assistant.update(scene.cx, |a, cx| {
+        a.clear(cx);
+        a.made_up("formatted", &first, cx);
+    });
+    settle(scene.cx);
+    scene.press("help-copy-answer");
+    let copied = scene.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.ends_with(made_up::ANSWER.trim()), "{copied}");
+}
+
+#[gpui::test]
+fn who_reads_above_is_not_taken_to_the_end_but_finds_the_way_there(cx: &mut TestAppContext) {
+    let mut scene = Scene::picture("book", cx);
+    assert!(!scene.has("help-newest"), "it is at the end");
+    let over = gpui::point(px(640.), px(400.));
+    scene.cx.simulate_mouse_move(over, None, Default::default());
+    scene.cx.simulate_event(gpui::ScrollWheelEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(3000.))),
+        ..Default::default()
+    });
+    settle(scene.cx);
+    assert!(scene.has("help-newest"));
+    scene.press("help-newest");
+    settle(scene.cx);
+    assert!(!scene.has("help-newest"));
+}
+
+#[gpui::test]
+fn what_sysman_says_is_selected_as_one_and_what_can_be_clicked_still_opens(cx: &mut TestAppContext) {
+    let scene = Scene::new(TELLS, cx);
+    let cx = scene.cx;
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    draw(cx);
+    let all = crate::ui::widgets::met(cx);
+    let of = |text: &str| {
+        all.iter()
+            .find(|e| e.value().is_some_and(|v| v.contains(text)))
+            .map(|e| e.bounds())
+    };
+    let question = of("there is no sound").unwrap();
+    let tries = of("Restart").unwrap();
+    let drag = |from: gpui::Bounds<gpui::Pixels>, to: gpui::Bounds<gpui::Pixels>, cx: &mut VisualTestContext| {
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        let end = to.bottom_right() - gpui::point(px(2.), px(4.));
+        cx.simulate_mouse_down(from.origin + gpui::point(px(1.), px(6.)), left, none);
+        draw(cx);
+        cx.simulate_mouse_move(end, left, none);
+        draw(cx);
+        cx.simulate_mouse_up(end, left, none);
+        draw(cx);
+        cx.update(gpui_base::TextSelection::selected_text)
+    };
+    let selected = drag(question, tries, cx);
+    let places = [
+        "no sound",
+        "failed: it ended",
+        "It has been so",
+        "could not load",
+        "Restart pipewire",
+    ];
+    let places = places.map(|part| {
+        let at = selected.find(part);
+        at.unwrap_or_else(|| panic!("{part} is not in {selected:?}"))
+    });
+    assert!(places.is_sorted(), "as it is read: {selected:?}");
+
+    let log = of("could not load").unwrap();
+    assert_eq!(drag(log, log, cx).trim(), "could not load the settings file");
+    let in_ask = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.debug_bounds("help-pop-out").is_some()
+    };
+    assert!(in_ask(cx), "it was not a click");
+    cx.simulate_click(log.center(), Modifiers::default());
+    assert!(!in_ask(cx), "the log opens");
+}
