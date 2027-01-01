@@ -16,6 +16,7 @@ use gpui_kit_assets::IconName;
 use schema::Sample;
 use schema::gpu::Meta as GpuMeta;
 use schema::hwmon::HwmonMeta;
+use schema::platform::Source as Measured;
 use schema::power::{Power, Supply};
 use schema::series::escape;
 
@@ -53,6 +54,10 @@ const NOMINAL_W: f64 = 12.;
 /// A sensor whose ring has had nothing newer for this long has gone away.
 const STALE_S: f64 = 60.;
 const ROW_SPARK_HEIGHT: gpui::Pixels = px(16.);
+const WHOLE: &str = "/platform/power_w";
+const ASLEEP: &str = "/cpu/deep_idle_pct";
+const ASLEEP_WHOLE: &str = "/cpu/package_c10_pct";
+const BRIGHTNESS: &str = "/display/brightness_pct";
 
 /// Which page to show: the system battery's, or the desktop's measured components.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +310,15 @@ pub fn on_mains(power: &Power) -> Option<bool> {
     (!adapters.is_empty()).then(|| adapters.iter().any(|s| s.online == Some(1)))
 }
 
+/// Where the whole computer's watts come from, in words.
+pub fn measured_by(source: Measured) -> &'static str {
+    match source {
+        Measured::Sensor => "Measured by the computer",
+        Measured::Battery => "From the battery, while unplugged",
+        Measured::Firmware => "As the firmware reports it",
+    }
+}
+
 /// The busiest process groups and each one's share of all processes' CPU time.
 pub fn consumers(groups: &[(String, f64)], all_cpu: f64, n: usize) -> Vec<(String, f64)> {
     let total = all_cpu.max(groups.iter().map(|g| g.1).sum());
@@ -463,6 +477,10 @@ struct Snapshot {
     /// When the power module last reported.
     checked: Option<f64>,
     electrical: Electrical,
+    whole: Option<(f64, Measured)>,
+    asleep: Option<f64>,
+    asleep_whole: Option<f64>,
+    brightness: Option<f64>,
 }
 
 /// The hwmon sensors still reporting. Read from the live rings, since a sample omits chips read less often.
@@ -491,7 +509,7 @@ fn readings(live: &Live, now: f64) -> Vec<Reading> {
 }
 
 impl Snapshot {
-    fn from_live(live: &Live, last_power: Option<&(f64, Power)>, fake: bool) -> Self {
+    fn from_live(live: &Live, last_power: Option<&(f64, Power)>, fake: Option<fixture::Scene>) -> Self {
         let Some(sample) = live.latest.as_ref() else {
             return Self::default();
         };
@@ -532,8 +550,8 @@ impl Snapshot {
             .or_else(|| last_power.map(|p| p.1.clone()))
             .unwrap_or_default();
         let mut temp = None;
-        if fake {
-            power = fixture::laptop();
+        if let Some(scene) = fake {
+            power = fixture::power(scene);
             temp = Some((power_path("BAT0", "temp"), fixture::TEMP_C));
         } else if let Layout::Battery(name) = layout(&power) {
             temp = battery_temp(sample, &name);
@@ -547,7 +565,20 @@ impl Snapshot {
         });
         let gpu_slots: Vec<&str> = gpus.iter().map(|g| g.pci.as_str()).collect();
         let electrical = electrical(readings(live, sample.t), &gpu_slots);
+        let fakes = fake.map(fixture::readings);
+        let reading = |path: &str| match &fakes {
+            Some(f) => f.get(path).copied(),
+            None => live.current(path),
+        };
+        let source = match fake {
+            Some(_) => Some(Measured::Battery),
+            None => sample.platform.as_ref().map(|p| p.source),
+        };
         Self {
+            whole: reading(WHOLE).zip(source),
+            asleep: reading(ASLEEP),
+            asleep_whole: reading(ASLEEP_WHOLE),
+            brightness: reading(BRIGHTNESS),
             electrical,
             temp,
             cpu_w: sample.cpu.as_ref().and_then(|c| c.power_w),
@@ -558,7 +589,7 @@ impl Snapshot {
                 .map(|h| h.features.get("rapl").copied().unwrap_or(false)),
             gpus,
             consumers,
-            checked: if fake {
+            checked: if fake.is_some() {
                 Some(sample.t)
             } else {
                 checked.or(last_power.map(|p| p.0))
@@ -581,6 +612,18 @@ impl Snapshot {
             .collect();
         total_measured(&readings)
     }
+
+    /// The whole computer's watts now, or what stands in their place, and where they come from.
+    fn whole_now(&self) -> (String, Option<&'static str>) {
+        let plugged = on_mains(&self.power) == Some(true);
+        match self.whole {
+            Some((w, source)) if !(plugged && source == Measured::Battery) => {
+                (format!("{w:.1} W"), Some(measured_by(source)))
+            }
+            _ if plugged && layout(&self.power) != Layout::Desktop => ("Measured only on battery".into(), None),
+            _ => ("–".into(), None),
+        }
+    }
 }
 
 /// A plotted series, read from history and topped up from the live rings.
@@ -601,9 +644,13 @@ fn queries(layout: &Layout, snap: &Snapshot, period: Period, now: f64) -> Vec<Qu
     };
     let span = period.bounds(now);
     let last = |span_s: i64| (now as i64 - span_s, now as i64);
+    let whole = q("whole", vec![WHOLE.into()], Combine::Max, span);
     match layout {
         Layout::Battery(name) => {
             let mut out = vec![
+                whole,
+                q("asleep", vec![ASLEEP.into()], Combine::Max, span),
+                q("brightness", vec![BRIGHTNESS.into()], Combine::Max, span),
                 q("charge", vec![power_path(name, "capacity")], Combine::Max, span),
                 q("draw", vec![power_path(name, "power_w")], Combine::Max, span),
                 q("voltage", vec![power_path(name, "voltage_v")], Combine::Max, span),
@@ -633,7 +680,7 @@ fn queries(layout: &Layout, snap: &Snapshot, period: Period, now: f64) -> Vec<Qu
             out
         }
         Layout::Desktop => {
-            let mut out = vec![q("cpu", vec!["/cpu/power_w".into()], Combine::Max, span)];
+            let mut out = vec![whole, q("cpu", vec!["/cpu/power_w".into()], Combine::Max, span)];
             let mut all = vec!["/cpu/power_w".to_owned()];
             for g in &snap.gpus {
                 out.push(q(
@@ -676,6 +723,7 @@ enum CardKind {
     Temp,
     Health,
     Cycles,
+    Asleep,
     Cpu,
     Gpu(usize),
     Total,
@@ -708,6 +756,10 @@ impl CardKind {
                 "A cycle is one full battery's worth of use, not each time it is plugged in.",
                 "The pack's own cycle counter, as recorded each day.",
             ),
+            Self::Asleep => (
+                "How much of the time the processor's cores were in their deepest sleep. While nothing is running, higher is better for the battery. Whole processor, where shown, is the time all of it slept at once, which saves the most.",
+                "The system's own count of time in the deepest sleep, averaged over all cores every 10 seconds.",
+            ),
             Self::Cpu => (
                 "Power drawn by the CPU package: cores, caches and the memory controller.",
                 "The RAPL energy counter read by the privileged helper, as a rate.",
@@ -728,13 +780,14 @@ impl CardKind {
 struct Charts {
     main: Rc<RefCell<ChartState>>,
     second: Rc<RefCell<ChartState>>,
+    whole: Rc<RefCell<ChartState>>,
     sheet: Rc<RefCell<ChartState>>,
 }
 
 pub struct Energy {
     live: Entity<Live>,
     period: Period,
-    fake: bool,
+    fake: Option<fixture::Scene>,
     stored: Option<(Period, Layout, HashMap<String, Vec<Bucket>>)>,
     loading: bool,
     attempt: Option<(Period, Layout, f64)>,
@@ -757,10 +810,7 @@ impl Energy {
     pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
-        #[cfg(debug_assertions)]
-        let fake = std::env::var_os("SYSMAN_DEV_FAKE_BATTERY").is_some();
-        #[cfg(not(debug_assertions))]
-        let fake = false;
+        let fake = if cfg!(debug_assertions) { fixture::scene() } else { None };
         let mut this = Self {
             live,
             period: period(Scope::Energy, cx),
@@ -785,6 +835,7 @@ impl Energy {
             this.sheet = match std::env::var("SYSMAN_DEV_ENERGY_SHEET").as_deref() {
                 Ok("charge") => Some(CardKind::Charge),
                 Ok("health") => Some(CardKind::Health),
+                Ok("asleep") => Some(CardKind::Asleep),
                 Ok("gpu") => Some(CardKind::Gpu(0)),
                 Ok("total") => Some(CardKind::Total),
                 _ => None,
@@ -848,8 +899,8 @@ impl Energy {
             .is_some_and(|(_, _, s)| qs.iter().any(|q| !s.contains_key(&q.key)));
         if (stale || unread) && !self.loading {
             self.attempt = Some((self.period, layout.clone(), now));
-            if self.fake {
-                self.stored = Some((self.period, layout.clone(), fixture::history(&qs)));
+            if let Some(scene) = self.fake {
+                self.stored = Some((self.period, layout.clone(), fixture::history(&qs, scene)));
             } else {
                 self.load(qs, layout.clone(), cx);
             }
@@ -891,7 +942,7 @@ impl Energy {
             let width = bucket_width(q.from, q.to, BUCKETS);
             let end = if q.to == now as i64 { now } else { q.to as f64 };
             let history = stored.and_then(|s| s.get(&q.key)).map_or(&[][..], Vec::as_slice);
-            let data = if self.fake {
+            let data = if self.fake.is_some() {
                 history.to_vec()
             } else {
                 q.source.top_up(history, live, (q.from, q.to), width)
@@ -924,6 +975,10 @@ impl Energy {
             .get(key)
             .cloned()
             .unwrap_or_else(|| (Rc::from(Vec::new()), (0., 1.), 1))
+    }
+
+    fn recorded(&self, key: &str) -> bool {
+        self.merged.get(key).is_some_and(|m| !m.0.is_empty())
     }
 
     fn gap_s(width: i64) -> f64 {
@@ -1100,7 +1155,7 @@ impl Energy {
 
     fn battery_cards(&self, s: &Supply, snap: &Snapshot, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let (green, blue, orange, teal, indigo) = (t.green, t.blue, t.orange, t.teal, t.indigo);
+        let (green, blue, orange, teal, indigo, purple) = (t.green, t.blue, t.orange, t.teal, t.indigo, t.purple);
         let range = self.period.label();
         let mains = on_mains(&snap.power);
         let mut cards = Vec::new();
@@ -1192,6 +1247,19 @@ impl Energy {
             "1 year",
             cx,
         ));
+        if snap.asleep.is_some() || self.recorded("asleep") {
+            cards.push(self.metric_card(
+                "card-asleep",
+                CardKind::Asleep,
+                "Processor asleep",
+                purple,
+                snap.asleep.map_or("–".into(), |p| format!("{p:.0}%")),
+                snap.asleep_whole.map(|p| format!("Whole processor {p:.0}%")),
+                self.spark("asleep", purple).fixed(100., "100%").into_any_element(),
+                &range,
+                cx,
+            ));
+        }
         layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
@@ -1485,6 +1553,38 @@ impl Energy {
             ))
     }
 
+    /// What the whole computer draws, where something measures it; beside the parts, never summed with them.
+    fn whole_panel(&self, snap: &Snapshot, cx: &App) -> Option<impl IntoElement + use<>> {
+        if snap.whole.is_none() && !self.recorded("whole") {
+            return None;
+        }
+        let t = theme(cx);
+        let (data, _, w) = self.series("whole");
+        let (value, source) = snap.whole_now();
+        let chart = self
+            .chart(&self.charts.whole, "whole")
+            .line(data, t.orange, "Whole computer")
+            .unit(Unit::Watts)
+            .y(YScale::Zero)
+            .fill();
+        let now = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_baseline()
+            .gap(rem_px(6.))
+            .map(|d| match source {
+                Some(source) => d.child(big_value(value, cx)).child(caption(source, cx)),
+                None => d.child(footnote(value, cx)),
+            });
+        Some(
+            section(IconName::Zap, "Whole computer", cx)
+                .child(now)
+                .child(chart)
+                .child(legend(w, cx)),
+        )
+    }
+
     fn power_history(&self, snap: &Snapshot, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let (_, _, w) = self.series("total");
@@ -1687,6 +1787,12 @@ impl Energy {
                 s.power_w.map(|w| format!("{w:.2} W")),
                 t.orange,
                 self.row_spark("draw", t.orange),
+            ),
+            (
+                "Screen brightness",
+                snap.brightness.map(|b| format!("{b:.0}%")),
+                t.text,
+                self.row_spark("brightness", t.teal),
             ),
             (
                 "Voltage",
@@ -1899,6 +2005,13 @@ impl Energy {
                 "90 days".into(),
             ),
             CardKind::Cycles => ("Cycles".into(), "cycles".into(), Unit::Count, t.indigo, "1 year".into()),
+            CardKind::Asleep => (
+                "Processor asleep".into(),
+                "asleep".into(),
+                Unit::Percent,
+                t.purple,
+                self.period.label(),
+            ),
             CardKind::Cpu => (
                 "CPU power".into(),
                 "cpu".into(),
@@ -1930,7 +2043,7 @@ impl Energy {
             CardKind::Runtime => hours_minutes(b.avg),
             _ => unit.format(b.avg),
         });
-        let y = if unit == Unit::Percent && kind == CardKind::Charge {
+        let y = if matches!(kind, CardKind::Charge | CardKind::Asleep) {
             YScale::Fixed(0., 100.)
         } else if matches!(kind, CardKind::Health | CardKind::Cycles | CardKind::Temp) {
             YScale::Fit(5.)
@@ -2121,11 +2234,13 @@ impl Render for Energy {
                 Some(s) => main
                     .child(cards)
                     .child(self.battery_flow(s, &snap, cx))
-                    .child(self.charge_panel(s, cx)),
+                    .child(self.charge_panel(s, cx))
+                    .children(self.whole_panel(&snap, cx)),
                 None => main
                     .child(cards)
                     .child(self.desktop_flow(&snap, cx))
-                    .child(self.power_history(&snap, cx)),
+                    .child(self.power_history(&snap, cx))
+                    .children(self.whole_panel(&snap, cx)),
             }
         };
         let rail = div()
@@ -2158,10 +2273,48 @@ mod fixture {
 
     use schema::power::{Power, Supply};
 
-    use super::Query;
+    use super::{ASLEEP, ASLEEP_WHOLE, BRIGHTNESS, Query, WHOLE};
     use crate::data::history::{Bucket, bucket_width};
 
     pub const TEMP_C: f64 = 31.4;
+    const UNPLUGGED_SHARE: f64 = 0.35;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Scene {
+        Unplugged,
+        Plugged,
+    }
+
+    /// `SYSMAN_DEV_FAKE_BATTERY=plugged` has it charging, any other value has it unplugged.
+    pub fn scene() -> Option<Scene> {
+        let asked = std::env::var("SYSMAN_DEV_FAKE_BATTERY").ok()?;
+        Some(if asked == "plugged" {
+            Scene::Plugged
+        } else {
+            Scene::Unplugged
+        })
+    }
+
+    pub fn power(scene: Scene) -> Power {
+        let mut p = laptop();
+        if scene == Scene::Plugged {
+            p.entry("AC".into()).and_modify(|s| s.online = Some(1));
+            p.entry("BAT0".into()).and_modify(|s| {
+                s.status = Some("Charging".into());
+                s.power_w = Some(28.4);
+            });
+        }
+        p
+    }
+
+    /// The latest values by series path; only the battery tells this laptop's whole draw.
+    pub fn readings(scene: Scene) -> HashMap<&'static str, f64> {
+        let mut r = HashMap::from([(ASLEEP, 71.), (ASLEEP_WHOLE, 38.), (BRIGHTNESS, 45.)]);
+        if scene == Scene::Unplugged {
+            r.insert(WHOLE, 9.6);
+        }
+        r
+    }
 
     fn supply(f: impl FnOnce(&mut Supply)) -> Supply {
         let mut s = Supply::default();
@@ -2232,7 +2385,7 @@ mod fixture {
     }
 
     /// Plausible recorded history: an unplugged afternoon's drain, a wobbling draw, slow wear and a steady cycle count.
-    pub fn history(queries: &[Query]) -> HashMap<String, Vec<Bucket>> {
+    pub fn history(queries: &[Query], scene: Scene) -> HashMap<String, Vec<Bucket>> {
         queries
             .iter()
             .map(|q| {
@@ -2245,9 +2398,15 @@ mod fixture {
                     let wave = ((t / w) as f64 * 0.7).sin();
                     // Unplugged at full, then draining at the 9.6 W the pack reports now.
                     let charge = (62. + 18.5 * (to - t) as f64 / 3600.).min(100.);
+                    let bright = if age > 0.55 { 80. } else { 45. };
+                    let spike = (t / w) % 17 == 0;
                     let v = match q.key.as_str() {
+                        "whole" if scene == Scene::Plugged && age < UNPLUGGED_SHARE => None,
+                        "whole" => Some(7.3 + 0.05 * bright + 1.1 * wave + if spike { 6. } else { 0. }),
+                        "brightness" => Some(bright),
+                        "asleep" => Some(71. + 9. * wave - if spike { 40. } else { 0. }),
                         "charge" => Some(charge),
-                        "draw" => Some(9.6 + 2.2 * wave + if (t / w) % 17 == 0 { 6. } else { 0. }),
+                        "draw" => Some(9.6 + 2.2 * wave + if spike { 6. } else { 0. }),
                         "voltage" => Some(11.87 + 0.9 * (charge - 62.) / 38. + 0.02 * wave),
                         "energy" => Some(charge / 100. * 52.),
                         "temp" => Some(TEMP_C - 1.2 * age + 0.3 * wave),
@@ -2469,6 +2628,75 @@ mod tests {
         assert_eq!(total.source.combine, Combine::Sum);
         assert_eq!(total.source.paths.len(), 3);
         assert_eq!(short_gpu("NVIDIA GeForce RTX 4090"), "RTX 4090");
+    }
+
+    #[test]
+    fn the_whole_computers_watts_say_where_they_come_from() {
+        let whole = |source, power: &Power| {
+            Snapshot {
+                whole: Some((23.46, source)),
+                power: power.clone(),
+                ..Snapshot::default()
+            }
+            .whole_now()
+        };
+        let (unplugged, plugged) = (
+            fixture::power(fixture::Scene::Unplugged),
+            fixture::power(fixture::Scene::Plugged),
+        );
+        let watts = |words| ("23.5 W".to_owned(), Some(words));
+        for power in [&unplugged, &plugged, &Power::new()] {
+            assert_eq!(whole(Measured::Sensor, power), watts("Measured by the computer"));
+            assert_eq!(whole(Measured::Firmware, power), watts("As the firmware reports it"));
+        }
+        assert_eq!(
+            whole(Measured::Battery, &unplugged),
+            watts("From the battery, while unplugged")
+        );
+        assert_eq!(
+            whole(Measured::Battery, &plugged),
+            ("Measured only on battery".to_owned(), None),
+            "the last reading before the plug went in is not what it draws now"
+        );
+    }
+
+    #[test]
+    fn a_plugged_laptop_with_no_reading_says_when_there_is_one_and_a_desktop_promises_nothing() {
+        let now = |power| {
+            Snapshot {
+                power,
+                ..Snapshot::default()
+            }
+            .whole_now()
+        };
+        assert_eq!(
+            now(fixture::power(fixture::Scene::Plugged)).0,
+            "Measured only on battery"
+        );
+        let mut desktop = fixture::power(fixture::Scene::Plugged);
+        desktop.remove("BAT0");
+        assert_eq!(now(desktop).0, "–", "no battery, so it will never be measured there");
+    }
+
+    #[test]
+    fn the_desktop_page_leaves_sleep_and_brightness_to_explorer_and_never_sums_the_whole_computer() {
+        let keys = |layout: &Layout| -> Vec<String> {
+            queries(layout, &Snapshot::default(), Period::Last(Range::M30), 1e9)
+                .into_iter()
+                .map(|q| q.key)
+                .collect()
+        };
+        let desktop = keys(&Layout::Desktop);
+        assert!(!desktop.iter().any(|k| k == "asleep" || k == "brightness"));
+        let laptop = keys(&Layout::Battery("BAT0".into()));
+        assert!(
+            ["whole", "asleep", "brightness"]
+                .iter()
+                .all(|k| laptop.iter().any(|l| l == k))
+        );
+        let qs = queries(&Layout::Desktop, &Snapshot::default(), Period::Last(Range::M30), 1e9);
+        let total = qs.iter().find(|q| q.key == "total").unwrap();
+        assert!(!total.source.paths.iter().any(|p| p == WHOLE));
     }
 
     fn reading(path: &str, value: f64) -> Reading {

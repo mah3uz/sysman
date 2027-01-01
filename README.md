@@ -492,6 +492,7 @@ checks; release builds ignore them:
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
 | `SYSMAN_DEV_CALM=<prefix>` | the only units a debug build may pause or slow, by the start of their name; unset, none |
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
+| `SYSMAN_DEV_FAKE_BATTERY=1` | show a made-up laptop in Energy, on battery; `plugged` has it charging |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
 | `SYSMAN_DEV_HELP=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `critical`, `answered` or `crash` (all in `data/assist/made_up.rs`), or `cases`. No assistant is started |
 | `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
