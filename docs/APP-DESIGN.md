@@ -54,8 +54,11 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   segmented tab strip and, on the right, the refresh control and a Settings
   button. Under Hyprland tiling, the
   title bar still drags floating windows and shows no shadow or inset when tiled.
-- Settings opens as a modal dialog over the window (collector and helper
-  services, refresh interval, alert rules), never as a tab.
+- Settings opens as a modal dialog over the window, never as a tab, with its
+  close button in the top right corner. Its pages are General (looks, text size,
+  temperature unit, refresh, window, layout, the shortcut for Ask), Access,
+  Assistants, Collector, Storage, Modules, Alerts and Advanced (the privileged
+  helper).
 - Settings, Access is the page "What sysman can see" (`settings/can_see`): a row
   for each thing sysman needs a right, a service or a program for, with its
   state, what is missing without it and how to change that, then what is kept
@@ -254,7 +257,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A long list in a left pane | `sidebar_list::listed` entries (a card, a title on up to two lines, a line below) as high as `listed_size` says, under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/ask/history.rs`) |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
-| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. A head whose word alone does not tell says more when pointed at (`Col::meaning`). `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
 | Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
 | The time a screen shows | `range::range_picker(scope)`, with `range::not_kept(scope)` near it, and `range::period(scope)` for the time itself; `Ranges` is what to observe. See *Time range* under Charts |
 | Keys of a list | `rows::list_key` and `rows::step`, or `table::step` for a table: one row, a page, first and last; Enter opens the details, Ctrl+C copies, Escape clears. `rows::LIST_KEYS` is the one list of them |
@@ -270,7 +273,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
 | Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
-| Something that closing the window would end | `closing::ask_before_closing` with a look at what would be lost; a window asks one question for all of them |
+| Something that closing the window would end | `closing::look_before_closing` with a look at what would be lost; a window asks one question for all of them |
 | What a screen reader should say when something ends | `text::announced` |
 | The one number a page is about | `Theme::figure` |
 | Ways to begin on an empty page | `start_card::start_card`: an icon, what it does and what to expect |
@@ -557,7 +560,7 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   user `systemd`); else the socket unit holding it and the service it starts
   on the next connection, the owner when the holder cannot be read, the
   kernel, or "Nothing is listening on port N."
-- Context menu: Ask about this; What it did; Copy name/PID/command line/path; Pause and Give less; End process (SIGTERM) and Force end
+- Context menu: Ask about this; What it did; Copy name/PID/command line/path; Pause and Give it less of the processor; End process (SIGTERM) and Force end
   (SIGKILL), each confirmed, the confirmation warning when the process will
   come back; disabled for other users' processes.
 - Values the collector may not read (other users' I/O and FDs) show "–" with a
@@ -774,7 +777,8 @@ that is turned off, and a past range reads those records in the same list.
 ### 6.7 Hardware
 Left outline: Overview, System (DMI, kernel, distro), Processor (topology, CCDs,
 caches, frequency limits), Graphics, Memory, Displays, Storage, Power, Sensors,
-Network, Wi-Fi, Bluetooth, USB, Audio, PCI, Input, Security, Software. Overview cards in a two-column grid. PCI and USB inventories are read
+Network, Wi-Fi, Bluetooth, USB, Audio, PCI, Input, Security, Software. Overview cards in a two-column grid.
+The panels of a part's page stand two in a row, one where that would be too narrow. PCI and USB inventories are read
 by the app from `/sys/bus/{pci,usb}/devices` (names via `/usr/share/hwdata`).
 Sensors: a grid of mini charts, one per hwmon chip group, hottest sensor
 headline, colour from green to red by the sensor's own `max`/`crit` limits.
@@ -900,13 +904,14 @@ tab and in the small window, where it starts closed and lies over the talk until
 one is chosen. From the top: a "New question" button (the toolbar has it only while
 the sidebar is closed), a search in titles and all texts, then the conversations under
 Pinned, Today, Yesterday, Previous 7 days and Older. Each has the card of the assistant
-that was asked last, or sysman's own, its title on up to two lines, and below it how it
-stands and when: "Working…", "Waiting for you" in orange while a card is open, "Answered"
+that was asked last, or sysman's own, in the middle of its height, its title on up to two
+lines, and below it how it stands and when: "Working…", "Waiting for you" in orange while a card is open, "Answered"
 or "Stopped". The first two come from the running assistant, the others from the file:
 `Ask::unfinished` says whether the assistant was cut off, and in a file of before it, who
 spoke last. The one shown has a ground, the one under the pointer a weaker one, and the
-one with the keys a ring. Rename, Pin to top, Copy conversation and Delete are in a menu: the "⋮" of these
-three, a right click, or F2 and Delete. `pinned` is in the conversation's file; a pinned
+one with the keys a ring. Rename, Pin to top or Unpin, Copy conversation and Delete are in a
+menu: an upright "⋮" at the right edge of these three, whose room every entry keeps; a right
+click; or, for renaming and deleting, F2 and Delete. `pinned` is in the conversation's file; a pinned
 one does not go after 30 days, and goes last when there are too many. Files are read off
 the UI thread. When no history is kept, or a file can't be read, a line at the foot
 says so. "/" and Ctrl+F still go to the question, not to this search.
@@ -923,8 +928,9 @@ under them what was checked and what could not be. Then callouts from rules over
 sustained high CPU process, memory growth (from `proc_rollup_1m` slope),
 thermal throttling (GPU throttle reasons). Memory pressure and out-of-memory
 kills are judged only by that list.
-Pressure events chart (last 2 h). Top consumers by average or peak over
-1h/6h/24h/7d from `proc_rollup_1m`, grouped by command.
+Pressure events chart (last 2 h). Top consumers over 1h/6h/24h/7d from
+`proc_rollup_1m`, grouped by command: average or peak memory, CPU or disk I/O.
+Network shows what moves now, as it is not kept for each process.
 
 ### 6.10 Groups
 A view of Processes. User-defined groups of processes matched by command name;
@@ -1193,8 +1199,8 @@ screen is `screens/services/`.
   leave by need when it is narrow; the state and the name stay. "Reading…"
   stands where a value has not been read. A unit with only a file is not read
   until it is selected, because reading it makes systemd load it.
-- *Inspector*: the state as a sentence, the last lines of a run that failed,
-  the actions and what came of them, the facts, the latest runs, errors in its
+- *Inspector*: the state as a sentence, the last lines of a run that failed
+  (each up to six rows, then an ellipsis), the actions and what came of them, the facts, the latest runs, errors in its
   log, CPU and memory from the recorded processes, listening ports, what
   starts it and what it needs, and the unit file as text. It links to its log,
   to one run's log and to its process.
@@ -1298,18 +1304,4 @@ opens and again on request (`data/boot.rs`).
 Index (0–100) from PSI `pressure.memory.some.avg10`, piecewise linear:
 0 → 0, 5 % → 34, 20 % → 67, 50 % → 100; then raised to at least 34 while swap-in
 exceeds 1 MiB/s. Bands: under 34 normal (green), 34–66 warning (orange), 67+
-critical (red). The breakpoints are a starting point to tune against real
-slowdowns.
-
-## 8. Milestones
-
-1. Shell, theme, data layer, `TrendChart`, Dashboard. Done.
-2. Processes (table, inspector, actions). Done.
-3. GPU, Network, Disk. Done.
-4. Energy, Hardware. Done.
-5. Explorer, Findings, Groups. Done.
-6. Disk Map. Done.
-7. Logs and event markers on charts. Done.
-
-Each milestone ends with the screen running against the real daemon and
-checked by screenshot.
+critical (red).
