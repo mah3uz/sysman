@@ -198,10 +198,7 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
                     attached: vec![],
                 });
             }
-            items.push(Body::Card(command(
-                STARTS,
-                Some("Starts the sound programs again."),
-            )));
+            items.push(Body::Card(command(STARTS, Some("Starts the sound programs again."))));
         }
         "answered" => {
             items.push(Body::Card(command(COPIES, None)));
@@ -365,10 +362,7 @@ fn assist(items: Vec<Body>, state: State) -> Assist {
 }
 
 fn ending(notice: Option<Notice>) -> State {
-    State::Ended(Ending {
-        notice,
-        gone: true,
-    })
+    State::Ended(Ending { notice, gone: true })
 }
 
 fn words(text: &str) -> Body {
@@ -405,7 +399,10 @@ fn file(before: Option<String>, after: String) -> Card {
             before,
             after,
         }])),
-        ..command("", Some("Your speakers were set to a name that the new version no longer uses."))
+        ..command(
+            "",
+            Some("Your speakers were set to a name that the new version no longer uses."),
+        )
     }
 }
 

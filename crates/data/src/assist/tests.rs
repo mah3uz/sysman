@@ -91,7 +91,7 @@ impl Scene {
     }
 
     fn state_of_card(&self) -> CardState {
-        cards(&self.assist).last().unwrap().state.clone()
+        cards(&self.assist).last().unwrap().state
     }
 
     fn said(&self) -> String {
@@ -162,7 +162,10 @@ fn what_only_reads_is_done_without_a_card_and_still_shown() {
         );
         let step = scene.step().unwrap();
         assert_eq!(step.state, agent::State::Done);
-        assert!(step.output.contains("is set") && !step.output.contains("hunter2"), "{step:?}");
+        assert!(
+            step.output.contains("it is set") && !step.output.contains("hunter2"),
+            "{step:?}"
+        );
     }
 }
 
@@ -182,8 +185,11 @@ fn a_change_waits_for_the_yes_and_is_then_done_in_the_same_turn() {
     assert_eq!(scene.state_of_card(), CardState::Allowed);
     assert!(scene.said().contains("\"once\""), "{}", scene.said());
     let step = scene.step().unwrap();
-    assert!(step.output.contains("is set"), "what came of it is shown: {step:?}");
-    let sent = scene.assist.items().filter(|item| matches!(item.body, Body::Sent { .. }));
+    assert!(step.output.contains("it is set"), "what came of it is shown: {step:?}");
+    let sent = scene
+        .assist
+        .items()
+        .filter(|item| matches!(item.body, Body::Sent { .. }));
     assert_eq!(sent.count(), 1, "nothing has to be told to the agent");
     assert!(!format!("{:?}", scene.assist.items).contains("hunter2"));
 }
@@ -212,7 +218,11 @@ fn what_can_not_be_undone_is_never_allowed_for_good() {
         }
     }
     scene.assist.allow_always(card.id, 0);
-    assert_eq!(scene.state_of_card(), CardState::Open, "even if a button for it were there");
+    assert_eq!(
+        scene.state_of_card(),
+        CardState::Open,
+        "even if a button for it were there"
+    );
     thread::sleep(Duration::from_millis(100));
     assert!(!scene.agent_did_it());
     scene.assist.allow(card.id);
@@ -229,7 +239,10 @@ fn a_file_with_keys_is_read_only_after_a_yes() {
         let mut scene = Scene::asks(call);
         let card = scene.card();
         let why = card.why.unwrap();
-        assert!(why.starts_with("This reads ") && why.ends_with("which can hold passwords or keys."), "{why}");
+        assert!(
+            why.starts_with("This reads ") && why.ends_with("which can hold passwords or keys."),
+            "{why}"
+        );
         assert!(!scene.agent_did_it());
         scene.assist.refuse(card.id);
         scene.until(idle);
@@ -247,7 +260,10 @@ fn no_card_is_made_of_a_question_that_was_withdrawn() {
         scene.assist.poll();
         thread::sleep(Duration::from_millis(5));
     }
-    let open = cards(&scene.assist).iter().filter(|card| card.state == CardState::Open).count();
+    let open = cards(&scene.assist)
+        .iter()
+        .filter(|card| card.state == CardState::Open)
+        .count();
     assert_eq!(open, 0, "nobody waits for an answer to them");
 }
 
@@ -267,7 +283,10 @@ fn the_end_of_a_question_that_was_not_looked_at_takes_it_away() {
     tx.send(desk::In::Event(agent::Event::Closed(1))).unwrap();
     drop(tx);
     let mut line = desk::Line::default();
-    assert!(matches!(line.next(&coming), Some(desk::In::Event(agent::Event::Closed(1)))));
+    assert!(matches!(
+        line.next(&coming),
+        Some(desk::In::Event(agent::Event::Closed(1)))
+    ));
     assert!(matches!(line.next(&coming), Some(desk::In::Event(agent::Event::Ask(ask))) if ask.id == 2));
     assert!(line.next(&coming).is_none());
 }
@@ -350,7 +369,10 @@ fn sysman_looks_again_and_tells_it_once_the_agent_has_finished() {
     let card = scene.card();
     scene.assist.look_again();
     scene.until(|a| a.items().any(|item| matches!(item.body, Body::Found(_))));
-    assert!(!scene.assist.untold.is_empty(), "it does not talk into an open question");
+    assert!(
+        !scene.assist.untold.is_empty(),
+        "it does not talk into an open question"
+    );
     scene.assist.refuse(card.id);
     scene.until(|a| idle(a) && said(a).contains("looked again just now"));
 }

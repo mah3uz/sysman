@@ -194,7 +194,11 @@ mod tests {
     fn a_file_with_keys_is_only_said_to_be_asked_for_where_it_is() {
         for name in ["Claude", "Codex", "Gemini", "OpenCode", "goose"] {
             let said = &shared(name, None)[2].text;
-            assert_eq!(said.contains("also in files with keys"), !secret::covered(name), "{said}");
+            assert_eq!(
+                said.contains("also in files with keys"),
+                !secret::covered(name),
+                "{said}"
+            );
         }
     }
 

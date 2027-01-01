@@ -419,7 +419,10 @@ mod tests {
         let input = |more: Value| step(&json!({ "rawInput": more })).input;
         let usual = json!({ "command": "ls", "timeout": 5000, "run_in_background": false, "x": null });
         assert_eq!(input(usual), None);
-        for more in [json!({ "command": "ls", "detached": true }), json!({ "command": "ls", "timeout": "x" })] {
+        for more in [
+            json!({ "command": "ls", "detached": true }),
+            json!({ "command": "ls", "timeout": "x" }),
+        ] {
             assert!(input(more).is_some());
         }
     }

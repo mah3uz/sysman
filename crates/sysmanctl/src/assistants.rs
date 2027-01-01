@@ -54,7 +54,6 @@ fn id(state: State) -> &'static str {
         State::NotConnected => "not_connected",
         State::NeedsNode => "needs_node",
         State::TooOld(_) => "too_old",
-        State::CannotBeHeld => "cannot_be_held_back",
         State::Absent => "not_installed",
     }
 }

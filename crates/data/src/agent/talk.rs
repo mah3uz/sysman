@@ -898,9 +898,8 @@ impl Session {
 fn has_model(session: &Value) -> Going {
     let options = session["configOptions"].as_array().map_or(&[][..], Vec::as_slice);
     let provider = options.iter().find(|option| option["id"] == "provider");
-    let assistant = |name: &str| {
-        name.ends_with("-acp") || ["claude-code", "codex", "cursor-agent", "gemini-cli"].contains(&name)
-    };
+    let assistant =
+        |name: &str| name.ends_with("-acp") || ["claude-code", "codex", "cursor-agent", "gemini-cli"].contains(&name);
     match provider.and_then(|provider| provider["currentValue"].as_str()) {
         None | Some("") => Err(Trouble::NeedsLogin("No model is set up.".into())),
         Some(name) if assistant(name) => Err(Trouble::ActsThrough(name.to_owned())),

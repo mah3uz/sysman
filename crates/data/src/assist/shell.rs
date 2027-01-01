@@ -137,8 +137,18 @@ impl Script {
     }
 
     fn tame(&self, word: &Word, depth: usize) -> bool {
-        let options = |text: &str| text.split_whitespace().any(|part| part.starts_with('-'));
-                !word.made
+        let alone = word.text.is_empty() && word.from.len() == 1;
+        let number = |text: &str| text.len() > 1 && text[1..].bytes().all(|b| b.is_ascii_digit());
+        // With another separator, a word can be split anywhere.
+        let other = self
+            .sets
+            .iter()
+            .any(|(name, value)| name == "IFS" && !value.text.trim().is_empty());
+        let options = |text: &str| {
+            let mut parts = text.split_whitespace();
+            other && text.contains('-') || parts.any(|part| part.starts_with('-') && !(alone && number(part)))
+        };
+        !word.made
             && !(word.open && has_braces(&word.text))
             && depth < DEEPEST
             && word.from.iter().all(|name| {
@@ -344,7 +354,16 @@ impl Script {
                     words = words.get(1..).unwrap_or_default();
                     continue;
                 }
-                let moves = ["--chdir", "--chroot", "--split-string", "--replace", "--output", "--pid", "--pgid", "--uid"];
+                let moves = [
+                    "--chdir",
+                    "--chroot",
+                    "--split-string",
+                    "--replace",
+                    "--output",
+                    "--pid",
+                    "--pgid",
+                    "--uid",
+                ];
                 self.unclear |= moves.iter().any(|option| text.starts_with(option))
                     || !text.contains('=') && !LONG_WITHOUT_VALUE.contains(&text);
                 continue;
@@ -450,6 +469,32 @@ impl Word {
     }
 }
 
+/// What they print can be relied on, unless the command makes its own function of that name.
+const SURE: [&str; 6] = ["seq", "date", "command", "which", "readlink", "systemctl"];
+
+/// Whether what it prints is always a number, a time or the whole path of a file.
+fn gives_no_option(run: &Part) -> bool {
+    let args = run.words.iter().skip(1);
+    let args: Vec<_> = args.map(|word| word.text.as_str()).collect();
+    let plain = |arg: &&str| !arg.starts_with('-');
+    SURE.contains(&run.program())
+        && !run.words.iter().any(|word| word.made)
+        && match run.program() {
+            "seq" => args
+                .iter()
+                .all(|arg| arg.bytes().all(|b| b.is_ascii_digit() || b == b'-')),
+            "date" => matches!(args[..], [form] if form.starts_with("+%") && !form.contains([' ', '-'])),
+            "command" => matches!(args[..], ["-v", name] if plain(&name)),
+            "which" => matches!(args[..], [name] if plain(&name)),
+            "readlink" => matches!(args[..], ["-f", file] if plain(&file)),
+            "systemctl" => {
+                let asked = args.iter().any(|arg| ["ActiveEnterTimestamp", "MainPID"].contains(arg));
+                args.contains(&"show") && args.contains(&"--value") && asked && !args.contains(&"-a")
+            }
+            _ => false,
+        }
+}
+
 /// Without the folder, where only the system puts programs there. Another one can hold anything under a known name.
 fn name(word: &str) -> &str {
     let system = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"];
@@ -545,6 +590,8 @@ impl Reader {
                     self.eat('&');
                 }
                 '(' => {
+                    let named = part.words.last().map_or("", |word| word.text.as_str());
+                    self.unclear |= SURE.contains(&named);
                     end(self, &mut part);
                     self.at += 1;
                     if self.eat('(') {
@@ -702,11 +749,12 @@ impl Reader {
             Some('(') => {
                 word.open = true;
                 self.at += 1;
-                word.made |= self.peek() != Some('(');
                 if self.eat('(') {
                     self.sum();
                 } else {
+                    let before = self.parts.len();
                     self.within();
+                    word.made |= !matches!(&self.parts[before..], [run] if gives_no_option(run));
                 }
             }
             Some('{') => {
@@ -855,7 +903,12 @@ impl Reader {
         self.blanks();
         let to = self.word();
         let known = !to.open && !to.glob;
-        let harmless = known && if same { ["1", "2", "-"].contains(&to.text.as_str()) } else { to.text == "/dev/null" };
+        let harmless = known
+            && if same {
+                ["1", "2", "-"].contains(&to.text.as_str())
+            } else {
+                to.text == "/dev/null"
+            };
         if reads {
             if !same {
                 self.reads.push(to);

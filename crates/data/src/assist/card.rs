@@ -183,7 +183,10 @@ fn made(ask: &Ask, judged: Judged) -> Option<Card> {
         Judged::Reads if ask.once => return None,
         Judged::Reads => (None, None),
         Judged::Secret(what) => {
-            let text = format!("This reads {}, which can hold passwords or keys.", revealed(&short(&what, NAMED_BYTES)));
+            let text = format!(
+                "This reads {}, which can hold passwords or keys.",
+                revealed(&short(&what, NAMED_BYTES))
+            );
             (Some(text), None)
         }
         Judged::Changes(critical) => (None, critical),
@@ -232,12 +235,19 @@ enum Judged {
 /// From what the agent's program was given, and not from what it says about it.
 fn judge(ask: &Ask, home: &Path) -> Judged {
     let given = &ask.given;
-    let input: Value = given.input.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let input: Value = given
+        .input
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
     let told = ["command", "cmd"].iter().any(|name| !input[name].is_null());
     if told || ask.step.command.is_some() || ask.step.kind == Kind::Run {
         return match command(ask, &input) {
             Ok(text) => judge_command(&text, &input, given, home),
-            Err(Unclear) => Judged::Changes(None),
+            Err(Unclear) => {
+                let shown = ask.step.command.as_deref().unwrap_or_default();
+                Judged::Changes(critical::of_command(&shell::read(shown)))
+            }
         };
     }
     let own = given.tool.as_deref().and_then(|tool| {
@@ -254,8 +264,14 @@ fn judge(ask: &Ask, home: &Path) -> Judged {
     let named = ["file_path", "filePath", "path", "glob", "include", "url"];
     let named = named.iter().filter_map(|name| input[name].as_str());
     let files: Vec<_> = given.files.iter().map(String::as_str).chain(named).collect();
-    let deep = given.tool.as_deref().is_some_and(|tool| tool.eq_ignore_ascii_case("grep"));
-    let searched = files.iter().filter(|_| deep).find_map(|folder| secret::of_search(folder, home));
+    let deep = given
+        .tool
+        .as_deref()
+        .is_some_and(|tool| tool.eq_ignore_ascii_case("grep"));
+    let searched = files
+        .iter()
+        .filter(|_| deep)
+        .find_map(|folder| secret::of_search(folder, home));
     match secret::of_files(files, home).or(searched) {
         Some(what) => Judged::Secret(what),
         None if ask.step.kind == Kind::Read && given.files.is_empty() && input.is_null() => Judged::Changes(None),
@@ -270,14 +286,16 @@ fn command(ask: &Ask, input: &Value) -> Result<String, Unclear> {
     let Some(parts) = input.as_object() else {
         // Some agents put it in the title and nowhere else.
         let title = &ask.step.title;
-        // There, what can't be seen is spelled out already.
-        return if input.is_null() && !title.contains("\\u{") { Ok(title.clone()) } else { Err(Unclear) };
+        // There, what can't be seen is spelled out already, and the end of a long one may be left out.
+        let whole = input.is_null() && !title.is_empty() && !["\\u{", "…", "..."].iter().any(|odd| title.contains(odd));
+        return whole.then(|| title.clone()).ok_or(Unclear);
     };
     let mut text = None;
     for (name, value) in parts {
         match name.as_str() {
             "command" | "cmd" if text.is_none() => text = Some(step::raw_command(value).ok_or(Unclear)?),
-            "description" | "cwd" | "workdir" | "url" | "timeout" | "timeout_ms" | "timeoutMs" | "timeout_secs" | "run_in_background" => {}
+            "description" | "cwd" | "workdir" | "url" | "timeout" | "timeout_ms" | "timeoutMs" | "timeout_secs"
+            | "run_in_background" => {}
             _ if value.is_null() || *value == false => {}
             _ => return Err(Unclear),
         }
@@ -299,4 +317,129 @@ fn judge_command(text: &str, input: &Value, given: &Given, home: &Path) -> Judge
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent::step::Fields;
+
+    fn ask(call: &Value) -> Ask {
+        let mut fields = Fields::default();
+        fields.update(call);
+        Ask {
+            id: 7,
+            step: fields.step("t"),
+            given: fields.given().clone(),
+            once: true,
+            always: vec!["Always".into()],
+        }
+    }
+
+    fn of(call: &Value) -> Option<Card> {
+        card(ask(call), "/home/ada".into())
+    }
+
+    fn reads(call: &Value) -> bool {
+        of(call).is_none()
+    }
+
+    #[test]
+    fn what_only_reads_is_told_from_what_was_given() {
+        for call in [
+            json!({ "kind": "execute", "rawInput": { "command": "journalctl -b | tail", "description": "Look" } }),
+            json!({ "kind": "execute", "rawInput": { "command": ["ls", "-l"], "timeout": 5000, "cwd": "/etc" } }),
+            json!({ "kind": "execute", "title": "systemctl status sshd" }),
+            json!({ "kind": "read", "title": "Read", "rawInput": { "file_path": "/etc/fstab", "limit": 20 } }),
+            json!({ "kind": "read", "title": "Read", "locations": [{ "path": "/etc/fstab" }] }),
+            json!({ "kind": "search", "rawInput": { "pattern": "x", "path": "/etc" } }),
+            json!({ "kind": "fetch", "rawInput": { "url": "https://example.org" } }),
+            json!({ "kind": "think", "title": "Plan" }),
+            json!({ "kind": "other", "title": "x", "_meta": { "claudeCode": { "toolName": "mcp__sysman__sysman_now" } } }),
+        ] {
+            assert!(reads(&call), "{call}");
+        }
+        for call in [
+            json!({ "kind": "execute", "title": "ls", "rawInput": { "command": "rm x" } }),
+            json!({ "kind": "read", "title": "Read", "rawInput": { "command": "rm x" } }),
+            json!({ "kind": "read", "title": "Read", "rawInput": { "cmd": "rm x" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "ls", "cmd": "rm x" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "ls", "additionalPermissions": { "network": true } } }),
+            json!({ "kind": "execute", "rawInput": { "command": "ls\u{200b}" } }),
+            json!({ "kind": "execute", "title": "ls\u{200b}" }),
+            json!({ "kind": "execute", "rawInput": { "command": 7 } }),
+            json!({ "kind": "execute", "rawInput": "ls" }),
+            json!({ "kind": "execute" }),
+            json!({ "kind": "execute", "title": "journalctl -b; rm…" }),
+            json!({ "kind": "execute", "title": "journalctl -b -u a..." }),
+            json!({ "kind": "edit", "rawInput": { "file_path": "/x" } }),
+            json!({ "kind": "delete", "rawInput": { "path": "/x" } }),
+            json!({ "kind": "switch_mode", "title": "Leave planning" }),
+            json!({ "kind": "other", "title": "Something" }),
+            json!({ "title": "Something" }),
+            json!({ "kind": "read", "title": "Read", "content": [{ "type": "diff", "path": "/a", "newText": "x" }] }),
+            json!({ "kind": "other", "_meta": { "claudeCode": { "toolName": "mcp__other__sysman_now" } } }),
+        ] {
+            assert!(!reads(&call), "{call}");
+        }
+    }
+
+    #[test]
+    fn a_secret_is_named_on_the_card_wherever_it_stands_in_the_question() {
+        for call in [
+            json!({ "kind": "read", "rawInput": { "file_path": "/home/ada/.ssh/id_rsa" } }),
+            json!({ "kind": "read", "title": "Read", "locations": [{ "path": "/srv/app/.env" }] }),
+            json!({ "kind": "search", "rawInput": { "pattern": "x", "path": "/home/ada/.gnupg" } }),
+            json!({ "kind": "search", "rawInput": { "pattern": "x", "path": "/home/ada/.ssh/" } }),
+            json!({ "kind": "search", "rawInput": { "pattern": "x", "glob": "**/.env" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "cat id_x", "cwd": "/home/ada/.ssh" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "cat ~/.netrc" } }),
+            json!({ "kind": "fetch", "rawInput": { "url": "file:///home/ada/.ssh/id_rsa" } }),
+        ] {
+            let card = of(&call).unwrap_or_else(|| panic!("{call}"));
+            let why = card.why.unwrap_or_else(|| panic!("{call}"));
+            assert!(
+                why.starts_with("This reads ") && why.ends_with(", which can hold passwords or keys."),
+                "{why}"
+            );
+            assert_eq!(card.always, ["Always"]);
+        }
+    }
+
+    #[test]
+    fn without_a_yes_for_just_this_step_even_reading_is_asked() {
+        let mut ask = ask(&json!({ "kind": "execute", "rawInput": { "command": "ls" } }));
+        ask.once = false;
+        let card = card(ask, "/home/ada".into()).unwrap();
+        assert_eq!((card.why, card.critical), (None, None));
+    }
+
+    #[test]
+    fn the_card_shows_all_that_was_given_and_no_lasting_yes_to_what_can_not_be_undone() {
+        let call = json!({ "kind": "execute", "title": "Look", "rawInput": { "command": "a\u{202e}b; reboot", "sandbox": "off" } });
+        let card = of(&call).unwrap();
+        let What::Command { text, lines, input } = &*card.what else {
+            panic!("{card:?}")
+        };
+        assert_eq!((text.as_str(), *lines), ("a\\u{202e}b; reboot", 1));
+        assert!(input.as_ref().unwrap().contains("sandbox"));
+        assert!(card.critical.is_some() && card.always.is_empty());
+        let edit = json!({ "kind": "edit", "title": "Edit", "content": [{ "type": "diff", "path": "/a", "oldText": "1", "newText": "2" }] });
+        let card = of(&edit).unwrap();
+        assert!(
+            matches!(&*card.what, What::Files(files) if files.len() == 1 && files[0].after == "2"),
+            "{card:?}"
+        );
+        let other = of(&json!({ "kind": "other", "title": "Send", "rawInput": { "to": "x" } })).unwrap();
+        assert!(
+            matches!(&*other.what, What::Told { title, input: Some(_), .. } if title == "Send"),
+            "{other:?}"
+        );
+    }
+
+    #[test]
+    fn a_password_is_seen_while_deciding_and_not_kept_after_that() {
+        let call = json!({ "kind": "execute", "rawInput": { "command": "mysql --password=hunter2 -e x" } });
+        let card = of(&call).unwrap();
+        assert!(format!("{:?}", card.what).contains("hunter2"));
+        assert!(!format!("{:?}", card.what.answered()).contains("hunter2"));
+    }
 }

@@ -604,9 +604,16 @@ mod tests {
         assert_eq!(of("Claude").modes, ["default"]);
         assert_eq!(of("Codex").modes, ["read-only"]);
         assert_eq!(of("Gemini").modes, ["default"]);
-        assert!(of("Gemini").args.ends_with(&["--approval-mode".into(), "default".into()]));
+        assert!(
+            of("Gemini")
+                .args
+                .ends_with(&["--approval-mode".into(), "default".into()])
+        );
         let goose = of("goose");
-        assert_eq!((goose.modes, goose.env["GOOSE_MODE"].as_str()), (vec!["approve".into()], "approve"));
+        assert_eq!(
+            (goose.modes, goose.env["GOOSE_MODE"].as_str()),
+            (vec!["approve".into()], "approve")
+        );
         let settings: Value = serde_json::from_str(&of("OpenCode").env[OPENCODE]).unwrap();
         assert_eq!(asks(&settings), ["ask", "ask", "ask", "allow"]);
     }
@@ -625,7 +632,11 @@ mod tests {
         for known in KNOWN {
             let launch = launch(known, "/opt/x/bin/it".into(), None, &[]);
             let ours = ["PATH", "GOOSE_MODE", OPENCODE];
-            assert!(launch.env.keys().all(|name| ours.contains(&name.as_str())), "{:?}", launch.env);
+            assert!(
+                launch.env.keys().all(|name| ours.contains(&name.as_str())),
+                "{:?}",
+                launch.env
+            );
             for off in ["settingSources", "none", "admin-policy", "CODEX_HOME"] {
                 assert!(!format!("{launch:?}").contains(off), "{}: {off}", known.name);
             }
@@ -634,7 +645,11 @@ mod tests {
         let settings: Value = serde_json::from_str(&opencode(Some(theirs))).unwrap();
         assert_eq!(settings["model"], "m");
         assert_eq!(settings["permissions"][0]["effect"], "allow", "it is theirs");
-        assert_eq!(asks(&settings), ["ask", "ask", "ask", "allow"], "and ours comes after it");
+        assert_eq!(
+            asks(&settings),
+            ["ask", "ask", "ask", "allow"],
+            "and ours comes after it"
+        );
     }
 
     #[test]
@@ -646,7 +661,8 @@ mod tests {
             assert!(ask.iter().any(|has| has == rule), "{rule}");
         }
         assert!(
-            ask.iter().all(|rule| rule.starts_with("Read(~/") || rule.starts_with("Read(//")),
+            ask.iter()
+                .all(|rule| rule.starts_with("Read(~/") || rule.starts_with("Read(//")),
             "anything else counts from the folder of the talk: {ask:?}"
         );
     }
@@ -656,7 +672,10 @@ mod tests {
         let folders = ["/opt/y".into(), "/usr/bin".into()];
         let all = with_all(&"/home/me/.asdf/shims:/usr/bin".into(), &folders);
         assert_eq!(all, ["/home/me/.asdf/shims", "/usr/bin", "/opt/y"].map(PathBuf::from));
-        assert_eq!(path_for(Path::new("/opt/y/it"), &all), "/opt/y:/home/me/.asdf/shims:/usr/bin");
+        assert_eq!(
+            path_for(Path::new("/opt/y/it"), &all),
+            "/opt/y:/home/me/.asdf/shims:/usr/bin"
+        );
     }
 
     #[test]

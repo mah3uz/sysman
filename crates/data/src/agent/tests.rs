@@ -286,7 +286,7 @@ impl Fake {
                 self.update(json!({
                     "sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
                     "status": if allowed { "completed" } else { "failed" },
-                    "content": [{ "type": "content", "content": { "type": "text", "text": "password=hunter2 is set" } }],
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "it is set\npassword=hunter2" } }],
                 }));
                 self.text(&format!("told: {answer}"));
             }
@@ -669,7 +669,8 @@ fn allow_once_allows_once_although_the_agent_offers_always() {
 }
 
 fn told(seen: &[Event], what: &str) -> bool {
-    seen.iter().any(|e| matches!(e, Event::Text(_, text) if text.contains(what)))
+    seen.iter()
+        .any(|e| matches!(e, Event::Text(_, text) if text.contains(what)))
 }
 
 #[test]
@@ -698,7 +699,14 @@ fn only_what_is_for_just_this_step_counts_as_once() {
     ] {
         let scene = Scene::working(manner);
         let ask = scene.ask();
-        assert_eq!((ask.once, &ask.always[..]), (false, always.iter().map(|w| w.to_string()).collect::<Vec<_>>().as_slice()), "{manner}");
+        assert_eq!(
+            (ask.once, &ask.always[..]),
+            (
+                false,
+                always.iter().map(|w| w.to_string()).collect::<Vec<_>>().as_slice()
+            ),
+            "{manner}"
+        );
         scene.talk().answer(ask.id, Answer::AllowOnce);
         assert!(scene.turn().0.contains("\"no\""), "{manner}");
         assert!(!scene.made(), "{manner}");
@@ -709,7 +717,10 @@ fn only_what_is_for_just_this_step_counts_as_once() {
 fn a_question_to_leave_a_mode_has_no_lasting_yes() {
     let scene = Scene::working("asks to leave asking");
     let ask = scene.ask();
-    assert!(ask.once && ask.always.is_empty(), "it would be a yes to all that comes: {ask:?}");
+    assert!(
+        ask.once && ask.always.is_empty(),
+        "it would be a yes to all that comes: {ask:?}"
+    );
 }
 
 #[test]
@@ -867,7 +878,10 @@ fn an_agent_has_all_of_the_environment_but_nothing_that_sysman_has_open() {
     assert!(!files.contains(&outside.path().to_owned()), "{files:?}");
     // SAFETY: made above, and nothing else owns it.
     unsafe { libc::close(leaked) };
-    assert_eq!(given["no more rights"], false, "else pkexec could never ask for a password");
+    assert_eq!(
+        given["no more rights"], false,
+        "else pkexec could never ask for a password"
+    );
     scene.end();
 }
 
@@ -894,7 +908,10 @@ fn the_folder_of_the_talks_is_private_and_stays_with_what_is_in_it() {
 #[test]
 fn one_that_leaves_the_work_to_another_assistant_is_not_used() {
     let through = |manner: &str| {
-        let launch = Launch { acts_through: true, ..launch(manner) };
+        let launch = Launch {
+            acts_through: true,
+            ..launch(manner)
+        };
         Scene::with(&launch, PATIENCE)
     };
     assert_eq!(
@@ -902,10 +919,7 @@ fn one_that_leaves_the_work_to_another_assistant_is_not_used() {
         Some(Trouble::ActsThrough("gemini-cli".into())),
         "nobody here would be asked"
     );
-    assert!(matches!(
-        through("has no model").ended(),
-        Some(Trouble::NeedsLogin(_))
-    ));
+    assert!(matches!(through("has no model").ended(), Some(Trouble::NeedsLogin(_))));
     let scene = through("echo");
     scene.until(|e| matches!(e, Event::Ready));
 }

@@ -15,9 +15,9 @@ mod text;
 mod words;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::Arc;
 use std::{env, thread};
 
 use super::agent::message::masked;

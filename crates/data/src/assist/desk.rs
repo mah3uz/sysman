@@ -112,7 +112,8 @@ pub(super) fn serve(begin: Begin, closed: Arc<AtomicBool>, news: &SyncSender<New
     let (talk, events) = match (begin.open)() {
         Ok(started) => started,
         Err(trouble) => {
-            news.send(News::Ended(Some(words::notice(&trouble, &begin.name)), true)).ok();
+            news.send(News::Ended(Some(words::notice(&trouble, &begin.name)), true))
+                .ok();
             return;
         }
     };
@@ -122,7 +123,7 @@ pub(super) fn serve(begin: Begin, closed: Arc<AtomicBool>, news: &SyncSender<New
     }
     let (inbox, coming) = mpsc::channel();
     let tx = inbox.clone();
-    thread::spawn(move || events.into_iter().try_for_each(|event| tx.send(In::Event(event))));
+    thread::spawn(move || events.into_iter().all(|event| tx.send(In::Event(event)).is_ok()));
     let mut desk = Desk {
         name: begin.name,
         home: begin.home,
@@ -142,6 +143,7 @@ pub(super) fn serve(begin: Begin, closed: Arc<AtomicBool>, news: &SyncSender<New
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum In {
     Event(Event),
     /// Without a card the question is only about reading.
@@ -159,7 +161,8 @@ impl Line {
     fn add(&mut self, new: In) {
         if let In::Event(Event::Closed(id)) = &new {
             // Nobody is to answer it any more.
-            self.rest.retain(|old| !matches!(old, In::Event(Event::Ask(ask)) if ask.id == *id));
+            self.rest
+                .retain(|old| !matches!(old, In::Event(Event::Ask(ask)) if ask.id == *id));
             return self.first.push_back(new);
         }
         let new = match (self.rest.back_mut(), new) {
