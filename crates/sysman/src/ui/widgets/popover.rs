@@ -1,7 +1,8 @@
 use gpui::{
-    App, Div, ElementId, InteractiveElement, Role, Stateful, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    App, Context, DismissEvent, Div, ElementId, Entity, InteractiveElement, Role, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, WeakEntity, div, prelude::FluentBuilder,
 };
+use gpui_component::menu::PopupMenu;
 use gpui_component::popover::Popover;
 
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -45,4 +46,23 @@ pub const PRESSING: &str = "Pressing";
 /// The panel a toolbar or picker button opens.
 pub fn popover(id: impl Into<ElementId>, t: &Theme) -> Popover {
     surface(Popover::new(id), t).p(rem_px(14.))
+}
+
+/// A panel is `overlay_closable` only without one: a press on a menu over its edge would close both before it counts.
+#[derive(Default)]
+pub struct InnerMenu(Option<(WeakEntity<PopupMenu>, Subscription)>);
+
+impl InnerMenu {
+    pub fn opened(&mut self, menu: &Entity<PopupMenu>, cx: &mut Context<Self>) {
+        let closed = cx.subscribe(menu, |this, _, _: &DismissEvent, cx| {
+            this.0 = None;
+            cx.notify();
+        });
+        self.0 = Some((menu.downgrade(), closed));
+        cx.notify();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.0.as_ref().is_some_and(|(menu, _)| menu.upgrade().is_some())
+    }
 }

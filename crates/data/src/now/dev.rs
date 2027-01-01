@@ -1,4 +1,5 @@
 use super::*;
+use crate::dismissed::crash_key;
 
 fn quiet() -> Inputs {
     Inputs {
@@ -32,6 +33,7 @@ fn quiet() -> Inputs {
 
 fn fine() -> Now {
     let mut now = assess(quiet());
+    now.read_us = logs::now_us();
     now.checked.iter_mut().for_each(|c| c.unread = None);
     now
 }
@@ -53,8 +55,12 @@ fn with(add: impl FnOnce(&mut Now)) -> Now {
     now
 }
 
-fn item(kind: Kind, severity: Severity, text: &str, target: Target) -> Item {
-    Item::new(kind, severity, text.into(), target, Vec::new())
+fn item(kind: Kind, severity: Severity, text: &str, target: Target, keys: &[String]) -> Item {
+    Item::new(kind, severity, text.into(), target, keys.to_vec())
+}
+
+fn key(of: FindingKind, about: &str) -> String {
+    format!("{}/{about}", of.key())
 }
 
 fn one() -> Now {
@@ -82,31 +88,39 @@ fn six() -> Now {
             Severity::Warning,
             "14 crashes in the last 24 hours: gnome-shell, xdg-desktop-por, Isolated Web Co and others",
             day.clone(),
+            &["gnome-shell", "xdg-desktop-por", "Isolated Web Co", "made-up"].map(crash_key),
         ));
         now.items.push(item(
             Kind::FailedSignIns,
             Severity::Advisory,
             "3 failed sign-ins with a wrong password in the last 24 hours",
             day,
+            &[key(FindingKind::FailedSignIns, "")],
         ));
-        now.items.push(item(
+        let disk = item(
             Kind::DiskFilling,
             Severity::Critical,
             "/mnt/made-up: full in about 2 days at this rate",
             Target::Mount("/mnt/made-up".into()),
-        ));
-        now.items.push(item(
+            &["disk//mnt/made-up".into()],
+        );
+        now.items.push(disk.lasting("critical"));
+        let restart = item(
             Kind::Restart,
             Severity::Advisory,
             "A restart is needed to finish updating linux-image-6.8.0-51-generic, libc6, dbus and others",
             Target::None,
-        ));
-        now.items.push(item(
+            &["restart/".into()],
+        );
+        now.items.push(restart.lasting("linux-image-6.8.0-51-generic"));
+        let clock = item(
             Kind::Clock,
             Severity::Warning,
             "The clock is not synchronised",
             Target::None,
-        ));
+            &["clock/".into()],
+        );
+        now.items.push(clock.lasting("unsynchronised"));
         let unit = "app-flatpak-org.mozilla.Thunderbird-notifications@autostart.service";
         now.items.push(item(
             Kind::FailedUnit,
@@ -116,18 +130,21 @@ fn six() -> Now {
                 name: unit.into(),
                 user: true,
             },
+            &[failed_unit_key(unit)],
         ));
     })
 }
 
 fn memory() -> Now {
     with(|now| {
-        now.items.push(item(
+        let pressure = item(
             Kind::MemoryPressure,
             Severity::Critical,
             "Memory pressure reached Critical 4m ago",
             Target::None,
-        ));
+            &["memory-pressure/".into()],
+        );
+        now.items.push(pressure.lasting("critical"));
         now.items.push(item(
             Kind::MemoryKills,
             Severity::Warning,
@@ -137,6 +154,7 @@ fn memory() -> Now {
                 to_us: logs::now_us() - 240_000_000,
                 behind: None,
             },
+            &["firefox", "cargo"].map(|name| key(FindingKind::OomKill, name)),
         ));
     })
 }
@@ -169,6 +187,13 @@ fn dismissed() -> Now {
     now
 }
 
+fn all_dismissed() -> Now {
+    let mut now = dismissed();
+    now.dismissed.append(&mut now.items);
+    now.dismissed.sort_by_key(|i| i.severity);
+    now
+}
+
 /// `SYSMAN_DEV_NOW=<scene>` shows a made-up reading; `loading` never answers.
 pub fn scene() -> Option<Option<fn() -> Now>> {
     let name = std::env::var("SYSMAN_DEV_NOW").ok()?;
@@ -178,12 +203,13 @@ pub fn scene() -> Option<Option<fn() -> Now>> {
         "six" => Some(six),
         "memory" => Some(memory),
         "dismissed" => Some(dismissed),
+        "all-dismissed" => Some(all_dismissed),
         "unread" => Some(unread),
         "unknown" => Some(unknown),
         "loading" => None,
         _ => {
             eprintln!(
-                "SYSMAN_DEV_NOW: no scene {name:?}; known are fine, one, six, memory, dismissed, loading, unread, unknown"
+                "SYSMAN_DEV_NOW: no scene {name:?}; known are fine, one, six, memory, dismissed, all-dismissed, loading, unread, unknown"
             );
             return None;
         }

@@ -22,7 +22,7 @@ use super::{Card, Logs, model, now_us, recorded};
 use crate::data::dismissed::{Dismissed, Until};
 use crate::ui::ask;
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::widgets::chip::button_on_hover;
+use crate::ui::widgets::dismiss::{self, Dismiss};
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::{hairline, hairline_bottom};
@@ -33,32 +33,6 @@ const ROWS_FILTERED: usize = 1;
 const CARD_GROUP: &str = "logs-finding";
 /// What the dismiss button takes from the end of a card's second line.
 const BUTTON: f32 = 20.;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dismiss {
-    /// What has happened so far.
-    UntilNext,
-    Never,
-    TakeBack,
-}
-
-impl Dismiss {
-    fn label(self) -> &'static str {
-        match self {
-            Dismiss::UntilNext => "Dismiss until it happens again",
-            Dismiss::Never => "Never show this again",
-            Dismiss::TakeBack => "Show again",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Dismiss::UntilNext => IconName::X,
-            Dismiss::Never => IconName::EyeOff,
-            Dismiss::TakeBack => IconName::Undo2,
-        }
-    }
-}
 
 pub(super) fn kind_icon(kind: FindingKind) -> IconName {
     match kind {
@@ -80,7 +54,7 @@ impl Logs {
         self.dismissed = Dismissed::change(now_us(), |all| {
             for (key, seen) in subjects {
                 match how {
-                    Dismiss::UntilNext => all.set(key, seen.clone()),
+                    Dismiss::UntilNext | Dismiss::UntilChanged => all.set(key, seen.clone()),
                     Dismiss::Never => all.set(key, Until::Never),
                     Dismiss::TakeBack => all.restore(key),
                 }
@@ -374,13 +348,10 @@ impl Logs {
                                 ),
                         )
                         .when(!stale, |d| {
-                            let (how, name) = match aside {
-                                true => (Dismiss::TakeBack, Dismiss::TakeBack.label()),
-                                false => (Dismiss::UntilNext, "Dismiss"),
-                            };
+                            let how = if aside { Dismiss::TakeBack } else { Dismiss::UntilNext };
                             let subjects = card.subjects.clone();
                             d.child(
-                                button_on_hover("logs-finding-dismiss", how.icon(), name, CARD_GROUP, cx)
+                                dismiss::button("logs-finding-dismiss", how, CARD_GROUP, cx)
                                     .absolute()
                                     .right(rem_px(6.))
                                     .bottom(rem_px(8.))
@@ -428,12 +399,9 @@ impl Logs {
                                     true => &[Dismiss::TakeBack],
                                     false => &[Dismiss::UntilNext, Dismiss::Never],
                                 };
-                                offered.iter().fold(menu.separator(), |menu, &how| {
-                                    let (logs, subjects) = (logs.clone(), subjects.clone());
-                                    let item = PopupMenuItem::new(how.label()).icon(Icon::new(how.icon()));
-                                    menu.item(item.on_click(move |_, _, cx| {
-                                        logs.update(cx, |l, cx| l.dismiss(&subjects, how, cx)).ok();
-                                    }))
+                                let subjects = subjects.clone();
+                                dismiss::choices(menu.separator(), offered, move |how, cx| {
+                                    logs.update(cx, |l, cx| l.dismiss(&subjects, how, cx)).ok();
                                 })
                             }
                         })

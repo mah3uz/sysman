@@ -1,9 +1,10 @@
 use gpui::{
-    Context, Div, Global, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, Context, Div, Global, InteractiveElement, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
@@ -15,7 +16,7 @@ use crate::data::desktop::Behind;
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
 use crate::data::marks::{self, Mark};
-use crate::data::now::{Now, Verdict};
+use crate::data::now::{Item, Now, Verdict};
 use crate::screens::energy::is_system_battery;
 use crate::screens::insights::{destination, kind_icon};
 use crate::screens::processes::Icons;
@@ -33,8 +34,9 @@ use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
-use crate::ui::widgets::now::{checks, explained, reading, verdict};
+use crate::ui::widgets::now::{Lines, Place, checks, dismiss_button, dismiss_menu, explained, reading, verdict};
 use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::rows::menu_by_key;
 use crate::ui::widgets::text::{footnote_said, said};
 
 const FINDINGS: usize = 2;
@@ -63,6 +65,7 @@ pub fn findings(ram: Option<f64>) -> Vec<Insight> {
 
 /// To the right, away from the icon that tells what is wrong.
 const CARD: f32 = 22.;
+const GROUP: &str = "ask-noticed";
 
 pub struct Noticed {
     pub icon: IconName,
@@ -71,6 +74,7 @@ pub struct Noticed {
     pub detail: String,
     pub behind: Option<Behind>,
     pub to: (Tab, Link),
+    pub item: Option<Item>,
 }
 
 pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
@@ -81,6 +85,7 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
         detail: item.means().into(),
         behind: item.who().map(Behind::from),
         to: explained(item),
+        item: Some(item.clone()),
     });
     let findings = findings.iter().map(|insight| Noticed {
         icon: kind_icon(insight.kind),
@@ -93,6 +98,7 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
             (insights::Target::None, _) => ask::way(Subject::Computer.into()),
             (insights::Target::Gpu, shown) => shown,
         },
+        item: None,
     });
     items.chain(findings).collect()
 }
@@ -110,6 +116,7 @@ fn came_back(cases: &[Case]) -> Vec<Noticed> {
             detail: format!("{when}. The case shows what was seen, and what helped before.{by}"),
             behind: None,
             to: (Tab::Ask, Subject::Case(case.id.clone()).into()),
+            item: None,
         })
     });
     all.collect()
@@ -245,6 +252,7 @@ impl AskScreen {
 
     fn known(&self, cx: &mut Context<Self>) -> Div {
         let now = self.watch.read(cx).now().cloned();
+        let dismissed = now.as_ref().and_then(|now| self.dismissed(now, cx));
         let mut all = came_back(&self.returned.read(cx).cases);
         all.extend(noticed(now.as_ref(), &self.findings));
         if all.is_empty() {
@@ -253,6 +261,9 @@ impl AskScreen {
             };
             let (icon, tone, title) = verdict(now.verdict());
             let (title, detail) = match now.verdict() {
+                Verdict::Fine if !now.dismissed.is_empty() => {
+                    (title, "sysman found nothing to do, apart from what you dismissed.")
+                }
                 Verdict::Fine => (
                     "All is well",
                     "sysman looked at the things below and found nothing to do.",
@@ -262,10 +273,12 @@ impl AskScreen {
             };
             return section()
                 .child(callout(icon, tone.colour(theme(cx)), title, detail, cx))
+                .children(dismissed)
                 .child(checks(&now, cx));
         }
         let more = all.len().saturating_sub(NOTICED);
         let shown = if self.more_noticed { all.len() } else { NOTICED };
+        let last = all.iter().rposition(|n| n.item.is_some());
         let this = cx.entity().downgrade();
         let label = if self.more_noticed {
             "Show less".to_owned()
@@ -278,7 +291,7 @@ impl AskScreen {
                 all.into_iter()
                     .take(shown)
                     .enumerate()
-                    .map(|(i, n)| self.thing(i, n, cx)),
+                    .map(|(i, n)| self.thing(i, n, last == Some(i), cx)),
             )
             .when(more > 0, |d| {
                 d.child(fold("ask-more-noticed", label, self.more_noticed, move |_, cx| {
@@ -289,9 +302,27 @@ impl AskScreen {
                     .ok();
                 }))
             })
+            .children(dismissed)
     }
 
-    fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui_base::ObservedElement<gpui::Stateful<Div>> {
+    fn dismissed(&self, now: &Now, cx: &mut Context<Self>) -> Option<Div> {
+        let this = cx.entity().downgrade();
+        let toggle = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.show_dismissed = !this.show_dismissed;
+                cx.notify();
+            })
+            .ok();
+        };
+        let lines = Lines {
+            to: explained,
+            filled: false,
+            inner: None,
+        };
+        lines.dismissed("ask-dismissed", now, self.show_dismissed, toggle, cx)
+    }
+
+    fn thing(&self, i: usize, n: Noticed, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let tint = n.tone.colour(t);
         let icons = Icons::index(cx);
@@ -306,8 +337,15 @@ impl AskScreen {
             Some(word) => format!("{word}: {}. {detail}", n.title),
             None => format!("{}. {detail}", n.title),
         };
-        callout(n.icon, tint, n.title, detail, cx)
+        let place = Place {
+            aside: false,
+            stop: true,
+            last,
+        };
+        let dismiss = n.item.as_ref().map(|item| dismiss_button(item, place, GROUP, cx));
+        let thing = callout(n.icon, tint, n.title, detail, cx)
             .id(("ask-noticed", i))
+            .group(GROUP)
             .debug_selector(move || format!("ask-noticed-{i}"))
             .role(Role::Button)
             .aria_label(name)
@@ -325,14 +363,21 @@ impl AskScreen {
                 }
             }))
             .children(card.map(|card| div().my_auto().child(card)))
+            .children(dismiss.map(|dismiss| div().my_auto().child(dismiss)))
             .child(
                 Icon::new(IconName::ChevronRight)
                     .small()
                     .text_color(t.text_secondary)
                     .flex_shrink_0()
                     .my_auto(),
-            )
-            .test_support()
+            );
+        match n.item {
+            Some(item) => menu_by_key(thing)
+                .test_support()
+                .context_menu(move |menu, _, _| dismiss_menu(menu, &item, false))
+                .into_any_element(),
+            None => thing.test_support().into_any_element(),
+        }
     }
 
     pub(super) fn often(&self, window: &Window, cx: &mut Context<Self>) -> Div {

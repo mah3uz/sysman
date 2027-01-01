@@ -1340,6 +1340,8 @@ impl Render for Dashboard {
                 })
         });
         let header = self.header(sample, cx).into_any_element();
+        let now = self.watch.read(cx).now().cloned();
+        let strip = now::strip(now.as_ref(), window, cx).into_any_element();
         let cx: &App = cx;
         let t = theme(cx);
         layout::railed(
@@ -1351,7 +1353,7 @@ impl Render for Dashboard {
                     .pl(t.page_padding)
                     .py(t.page_padding)
                     .child(header)
-                    .child(now::strip(self.watch.read(cx).now(), cx))
+                    .child(strip)
                     .child(self.cards(sample, window, cx))
                     .child(self.pressure_panel(cx))
                     .child(self.cpu_panel(sample, cx))

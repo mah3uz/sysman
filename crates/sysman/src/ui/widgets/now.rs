@@ -1,8 +1,9 @@
 use gpui::{
-    App, Div, ElementId, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    App, Div, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
-use gpui_base::TestSupportExt as _;
+use gpui_base::{ObservedElement, TestSupportExt as _};
+use gpui_component::menu::{ContextMenu, ContextMenuExt, PopupMenu};
 use gpui_kit_assets::IconName;
 
 use crate::data::now::{Item, Now, Verdict};
@@ -10,18 +11,23 @@ use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{Link, free_space};
 use crate::ui::now::ItemLook as _;
-use crate::ui::now::ItemPlace as _;
+use crate::ui::now::{self, ItemPlace as _};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::known_icon;
+use crate::ui::widgets::dismiss::{self, Dismiss};
+use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::inspector::action;
 use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::popover::InnerMenu;
+use crate::ui::widgets::rows::menu_by_key;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::footnote_said;
 
 const CARD: f32 = 16.;
+const GROUP: &str = "now-item";
 
 pub fn verdict(verdict: Verdict) -> (IconName, Tone, &'static str) {
     match verdict {
@@ -37,26 +43,91 @@ pub fn line(id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx:
     let name = tone
         .word()
         .map_or_else(|| item.text.clone(), |word| format!("{word}: {}", item.text));
+    line_in(tone, id, item, (tab, link), cx).aria_label(name)
+}
+
+fn line_in(tone: Tone, id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx: &App) -> Stateful<Div> {
     let state = glyph(item.kind.icon(), tone.colour(theme(cx)), cx);
     let card = item.who().and_then(|who| known_icon(who, &Icons::index(cx), CARD));
     link_line_of(id, [state].into_iter().chain(card), item.text.clone(), cx)
-        .aria_label(name)
         .on_click(move |_, _, cx| ask::follow((tab, link.clone()), cx))
 }
 
-/// A line and, where clearing something would help, the way to that.
-pub fn with_way(id: impl Into<ElementId>, line: impl IntoElement + Styled, item: &Item, stop: bool) -> Div {
-    let way = item.wants_space().then(|| {
-        action(id, IconName::ArrowRight, "Free up space")
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// Among what was dismissed.
+    pub aside: bool,
+    /// Whether Tab stops here.
+    pub stop: bool,
+    /// The keys of the next one come to stand where these were, and after the last one there is none.
+    pub last: bool,
+}
+
+fn offered(item: &Item, aside: bool) -> &'static [Dismiss] {
+    match item.state {
+        _ if aside => &[Dismiss::TakeBack],
+        Some(_) => &[Dismiss::UntilChanged, Dismiss::Never],
+        None => &[Dismiss::UntilNext, Dismiss::Never],
+    }
+}
+
+/// For a block of the group `group` that shows `item`.
+pub fn dismiss_button(item: &Item, place: Place, group: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {
+    let how = offered(item, place.aside)[0];
+    let item = item.clone();
+    dismiss::button("dismiss", how, group, cx)
+        .tab_stop(place.stop)
+        .on_click(move |e, window, cx| {
+            cx.stop_propagation();
+            if e.is_keyboard() && place.last {
+                window.focus_next(cx);
+            }
+            now::dismiss(&item, how, cx);
+        })
+        .test_support()
+}
+
+pub fn dismiss_menu(menu: PopupMenu, item: &Item, aside: bool) -> PopupMenu {
+    let of = item.clone();
+    dismiss::choices(menu, offered(item, aside), move |how, cx| now::dismiss(&of, how, cx))
+}
+
+/// A line and what can be done about its item: the way to clear something where that would help, and to dismiss it.
+pub fn row(
+    id: impl Into<ElementId>,
+    line: impl IntoElement + Styled,
+    item: &Item,
+    place: Place,
+    inner: Option<Entity<InnerMenu>>,
+    cx: &App,
+) -> ContextMenu<Stateful<Div>> {
+    let way = (item.wants_space() && !place.aside).then(|| {
+        action("way", IconName::ArrowRight, "Free up space")
             .flex_shrink_0()
-            .tab_stop(stop)
+            .tab_stop(place.stop)
             .on_click(|_, _, cx| {
                 let (tab, view, link) = free_space(None);
                 navigate(tab, view, link, cx);
             })
     });
-    let row = div().flex().flex_row().items_center().max_w_full().gap(rem_px(6.));
-    row.child(line.min_w_0()).children(way)
+    let of = item.clone();
+    menu_by_key(div().id(id))
+        .group(GROUP)
+        .flex()
+        .flex_row()
+        .items_center()
+        .max_w_full()
+        .gap(rem_px(2.))
+        .child(line.min_w_0())
+        .children(way)
+        .child(dismiss_button(item, place, GROUP, cx))
+        .context_menu(move |menu, _, cx| {
+            if let Some(inner) = &inner {
+                let menu = cx.entity();
+                inner.update(cx, |inner, cx| inner.opened(&menu, cx));
+            }
+            dismiss_menu(menu, &of, place.aside)
+        })
 }
 
 /// To the screen that shows it.
@@ -69,17 +140,60 @@ pub fn explained(item: &Item) -> (Tab, Link) {
     item.question().map_or_else(|| item.screen(), ask::way)
 }
 
-pub fn lines(id: &'static str, now: &Now, to: fn(&Item) -> (Tab, Link), cx: &App) -> Div {
-    let lines = now.items.iter().enumerate();
-    div()
-        .flex()
-        .flex_col()
-        .gap(rem_px(2.))
-        .mx(rem_px(-6.))
-        .children(lines.map(|(i, item)| {
-            let line = line((id, i), item, to(item), cx).test_support();
-            with_way((id, 1000 + i), line, item, true)
-        }))
+pub struct Lines {
+    pub to: fn(&Item) -> (Tab, Link),
+    /// Whether the buttons stand below each other at the end.
+    pub filled: bool,
+    pub inner: Option<Entity<InnerMenu>>,
+}
+
+impl Lines {
+    pub fn of(&self, now: &Now, cx: &App) -> Div {
+        self.list(&now.items, false, cx)
+    }
+
+    /// What was dismissed, behind a line that opens it.
+    pub fn dismissed(
+        &self,
+        id: &'static str,
+        now: &Now,
+        open: bool,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Option<Div> {
+        let count = now.dismissed.len();
+        (count > 0).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem_px(4.))
+                .child(fold(id, dismissed_words(count), open, on_toggle))
+                .when(open, |d| d.child(self.list(&now.dismissed, true, cx)))
+        })
+    }
+
+    fn list(&self, items: &[Item], aside: bool, cx: &App) -> Div {
+        let id = if aside { "now-dismissed" } else { "now-line" };
+        let rows = items.iter().enumerate().map(|(i, item)| {
+            let to = (self.to)(item);
+            let line = match aside {
+                true => line_in(Tone::Quiet, "line", item, to, cx).text_color(theme(cx).text_secondary),
+                false => line("line", item, to, cx),
+            };
+            let line = line.when(self.filled, |d| d.flex_1()).test_support();
+            let place = Place {
+                aside,
+                stop: true,
+                last: i + 1 == items.len(),
+            };
+            row((id, i), line, item, place, self.inner.clone(), cx)
+        });
+        div().flex().flex_col().gap(rem_px(2.)).mx(rem_px(-6.)).children(rows)
+    }
+}
+
+pub fn dismissed_words(count: usize) -> String {
+    format!("{count} dismissed")
 }
 
 pub fn checks(now: &Now, cx: &App) -> Div {
