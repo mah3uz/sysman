@@ -29,7 +29,17 @@ impl Drop for Running {
 
 impl Running {
     fn start(command: &mut Command) -> Self {
-        Self(command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+        Self(command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()).started()
+    }
+
+    /// Under load a new process is still seen as a copy of this one for a moment.
+    fn started(mut self) -> Self {
+        let own = std::env::current_exe().unwrap();
+        let exe = format!("/proc/{}/exe", self.pid());
+        until("the program runs", || {
+            std::fs::read_link(&exe).is_ok_and(|exe| exe != own) || self.0.try_wait().unwrap().is_some()
+        });
+        self
     }
 
     fn pid(&self) -> u32 {
@@ -129,7 +139,7 @@ fn a_running_program_and_the_libraries_it_maps_count_as_users() {
         running = Command::new(&program).arg("60").stdin(Stdio::null()).spawn().ok();
         running.is_some()
     });
-    let running = Running(running.unwrap());
+    let running = Running(running.unwrap()).started();
     let mut libc = None;
     until("libc is mapped", || {
         let maps = std::fs::read_to_string(format!("/proc/{}/maps", running.pid())).unwrap_or_default();
@@ -183,7 +193,15 @@ fn space_is_held_once_by_files_with_no_name_left_and_only_by_those() {
     memory.set_len(1 << 20).unwrap();
     let child = Running::start(sleep().stdin(again.try_clone().unwrap()));
 
-    let left = deleted_held(Path::new(REAL), ON);
+    let mut left = deleted_held(Path::new(REAL), ON);
+    // every other test's child holds what it inherited until its own program starts
+    until("the children of other tests have let go", || {
+        let inherited = |f: &Held| f.path.starts_with(dir.path()) && f.holders.len() > 2;
+        !left.files.iter().any(inherited) || {
+            left = deleted_held(Path::new(REAL), ON);
+            false
+        }
+    });
     let mine: Vec<&Held> = left.files.iter().filter(|f| f.path.starts_with(dir.path())).collect();
     let names: Vec<_> = mine.iter().map(|f| f.path.file_name().unwrap()).collect();
     assert_eq!(
