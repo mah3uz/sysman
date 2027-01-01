@@ -294,7 +294,15 @@ fn command(ask: &Ask, input: &Value) -> Result<String, Unclear> {
     for (name, value) in parts {
         match name.as_str() {
             "command" | "cmd" if text.is_none() => text = Some(step::raw_command(value).ok_or(Unclear)?),
-            "description" | "cwd" | "workdir" | "url" | "timeout" | "timeout_ms" | "timeoutMs" | "timeout_secs"
+            "description"
+            | "command_description"
+            | "cwd"
+            | "workdir"
+            | "url"
+            | "timeout"
+            | "timeout_ms"
+            | "timeoutMs"
+            | "timeout_secs"
             | "run_in_background" => {}
             _ if value.is_null() || *value == false => {}
             _ => return Err(Unclear),
@@ -309,9 +317,9 @@ fn judge_command(text: &str, input: &Value, given: &Given, home: &Path) -> Judge
     if !reads {
         return Judged::Changes(critical::of_command(&script));
     }
-    let folder = ["cwd", "workdir"].iter().filter_map(|name| input[name].as_str());
-    let files = given.files.iter().map(String::as_str).chain(folder);
-    let secret = secret::of_command(&script, home).or_else(|| secret::of_files(files, home));
+    let folder = ["cwd", "workdir"].iter().find_map(|name| input[name].as_str());
+    let files = given.files.iter().map(String::as_str);
+    let secret = secret::of_command(&script, folder, home).or_else(|| secret::of_files(files, home));
     secret.map_or(Judged::Reads, Judged::Secret)
 }
 
@@ -347,6 +355,8 @@ mod tests {
         for call in [
             json!({ "kind": "execute", "rawInput": { "command": "journalctl -b | tail", "description": "Look" } }),
             json!({ "kind": "execute", "rawInput": { "command": ["ls", "-l"], "timeout": 5000, "cwd": "/etc" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "journalctl -b", "command_description": "Look" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "ls -la", "cwd": "/home/ada/.ssh" } }),
             json!({ "kind": "execute", "title": "systemctl status sshd" }),
             json!({ "kind": "read", "title": "Read", "rawInput": { "file_path": "/etc/fstab", "limit": 20 } }),
             json!({ "kind": "read", "title": "Read", "locations": [{ "path": "/etc/fstab" }] }),
@@ -392,6 +402,8 @@ mod tests {
             json!({ "kind": "search", "rawInput": { "pattern": "x", "path": "/home/ada/.ssh/" } }),
             json!({ "kind": "search", "rawInput": { "pattern": "x", "glob": "**/.env" } }),
             json!({ "kind": "execute", "rawInput": { "command": "cat id_x", "cwd": "/home/ada/.ssh" } }),
+            json!({ "kind": "execute", "rawInput": { "command": "cat hosts.yml", "cwd": "/home/ada/.config/gh" } }),
+            json!({ "kind": "search", "title": "Grep", "rawInput": { "pattern": "x", "path": "/home/ada/.config" }, "_meta": { "claudeCode": { "toolName": "Grep" } } }),
             json!({ "kind": "execute", "rawInput": { "command": "cat ~/.netrc" } }),
             json!({ "kind": "fetch", "rawInput": { "url": "file:///home/ada/.ssh/id_rsa" } }),
         ] {

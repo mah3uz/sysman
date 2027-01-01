@@ -53,6 +53,8 @@ mod tests {
             ("cd /x && ls | xargs rm -r", DELETES),
             ("find . -name x -delete", DELETES),
             ("find . -exec rm -r {} +", DELETES),
+            ("find . -exec ls {} + -exec rm -r {} +", DELETES),
+            ("fish -c 'rm -r x'", DELETES),
             ("shred x", DELETES),
             ("dd if=/x of=/dev/sda", DISK),
             ("sudo mkfs.ext4 /dev/sda1", DISK),

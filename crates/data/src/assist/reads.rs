@@ -5,14 +5,17 @@ const SHOW: &str = ": [ acpi apropos arch atq avahi-browse avahi-resolve b2sum b
     column comm continue cut declare desktop-file-validate df diff dig dirname dirs disown dpkg-query du echo \
     eglinfo egrep env exec exit expac expand export expr factor false fc-conflist fc-list fc-match fc-pattern \
     fc-query fc-scan fgrep findmnt fmt fold for free getcap getent getfacl getfattr getopts glxinfo grep groups hash \
-    head help hexdump host hostid id iostat ipcs iwgetid jobs join jq kreadconfig5 kreadconfig6 last ldd let \
+    head help hexdump host hostid id iostat ipcs iwgetid join jq kreadconfig5 kreadconfig6 last ldd let \
     local locale locate lpstat ls lsattr lsblk lscpu lsipc lslocks lslogins lsmem lsmod lsns lsof lspci lsusb md5sum \
     modinfo mpstat namei netstat nl nproc nslookup numfmt od pacman-conf pactree paste pgrep pidof \
-    pidstat ping ping6 popd printenv printf ps pstree pushd pw-dump pwd pwdx read readelf readlink readonly realpath \
+    ping ping6 popd printenv printf ps pstree pushd pw-dump pwd pwdx read readelf readlink readonly realpath \
     return rev select seq sha1sum sha224sum sha256sum sha384sum sha512sum shellcheck shift size sleep smbstatus stat strings systemd-cgls \
     systemd-delta systemd-detect-virt systemd-path tac tail test tput tr tracepath traceroute true tty type typeset \
     ulimit umask uname unexpand unset uptime users vainfo vdpauinfo vmstat w wait wayland-info wc whatis whereis \
     which who whoami whois xbps-query xdg-user-dir xdpyinfo xzcat zcat zgrep zipinfo";
+
+/// More files or packages than one change nothing in what they do.
+const MANY: &str = "find fd fdfind sort file awk gawk mawk nawk sed pacman yay paru dpkg apt apt-cache dnf rpm flatpak";
 
 /// With another value, a program that only looks starts another one or takes a part of itself from elsewhere.
 const STEERS: &str = "PATH HOME PAGER EDITOR VISUAL BROWSER LESS PRELOAD OPTIONS _OPTS MANOPT EXEC COMMAND MODULE PLUGIN NULLCMD \
@@ -21,7 +24,8 @@ const STEERS: &str = "PATH HOME PAGER EDITOR VISUAL BROWSER LESS PRELOAD OPTIONS
 /// Whether all that a command does is to look. What can't be followed is not.
 pub(super) fn only_looks(script: &Script) -> bool {
     let steers = script.sets.iter().any(|(name, value)| steers(name, value));
-    !script.unclear && !steers && script.writes.is_empty() && script.runs.iter().all(|run| looks(run, script))
+    let looks = |(at, run)| looks(run, script, &script.runs[..at]);
+    !script.unclear && !steers && script.writes.is_empty() && script.runs.iter().enumerate().all(looks)
 }
 
 fn steers(name: &str, value: &Word) -> bool {
@@ -32,7 +36,8 @@ fn steers(name: &str, value: &Word) -> bool {
     !plain && (known || starts || STEERS.split(' ').any(|part| name.contains(part)))
 }
 
-fn looks(run: &Part, script: &Script) -> bool {
+/// `before`: the programs that stand before it.
+fn looks(run: &Part, script: &Script, before: &[Part]) -> bool {
     let program = run.program();
     let words = &run.words[1..];
     let args: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
@@ -46,14 +51,22 @@ fn looks(run: &Part, script: &Script) -> bool {
     if program == "[" && args.last() != Some(&"]") {
         return false;
     }
-    if among(SHOW, program) || !program.contains('/') && !program.is_empty() && is_about_itself(&args) {
+    if among(SHOW, program) || !program.contains('/') && !program.is_empty() && is_about_itself(program, &args) {
         return true;
+    }
+    if program == "journalctl" {
+        return !run.given && journal(words, script) && shows(program, &args);
     }
     let hides = |word: &Word| {
         let option = word.text.starts_with('-') && !word.text.contains('=');
-        word.open && (option || !script.is_tame(word)) || word.glob && word.text.starts_with(['*', '?', '['])
+        let more = word.loose && !among(MANY, program) && script.brings(word, &[' ', '\t', '\n']);
+        let any = word.glob && word.text.starts_with(['*', '?', '[']) && !among("file sort", program);
+        word.open && (option || more || !script.is_tame(word)) || any
     };
-    if run.given || words.iter().any(hides) && !among("find fd fdfind", program) {
+    let known = words.iter().position(hides).unwrap_or(words.len());
+    let searches = among("find fd fdfind", program);
+    let given = run.given && !(program == "file" && before.last().is_some_and(names_files));
+    if (given || known < words.len() && !searches) && !only_asks(program, &args[..known]) {
         return false;
     }
     match program {
@@ -78,13 +91,80 @@ fn looks(run: &Part, script: &Script) -> bool {
         }
         "gh" => gh(&args),
         "ip" => ip(&args),
+        "sysctl" if words.iter().any(|word| script.brings(word, &['='])) => false,
+        "less" if words.iter().any(|word| script.brings(word, &['+'])) => false,
+        "openssl" if args.first() == Some(&"s_client") => {
+            let speaks = |run: &Part| among("echo printf true : sleep for date", run.program());
+            let silent = before.iter().all(speaks) && script.reads.iter().all(|file| file.text == "/dev/null");
+            silent && run.fed.is_none() && openssl(&args)
+        }
+        "openssl" => openssl(&args),
         "tar" | "bsdtar" => tar(&args),
         _ => shows(program, &args) || options(program, &args) || state(program, &args) || packages(program, &args),
     }
 }
 
-fn is_about_itself(args: &[&str]) -> bool {
-    matches!(args, ["--version" | "--help"])
+fn is_about_itself(program: &str, args: &[&str]) -> bool {
+    match args {
+        ["--version" | "--help"] => true,
+        ["-v"] => among("node npm gcc g++ cc clang php perl ruby nginx make", program),
+        ["-V"] => among("ssh tmux nginx rustc cargo perl python python3 mkinitcpio", program),
+        ["-version"] => among("java javac ffmpeg ffprobe", program),
+        ["version"] => among("go npm", program),
+        _ => false,
+    }
+}
+
+/// Whether every line that it prints is the name of a file, which begins with the folder that it was told.
+fn names_files(run: &Part) -> bool {
+    let args = &run.words[1..];
+    let other = |word: &Word| {
+        ["-exec", "-ok", "-printf", "-ls"]
+            .iter()
+            .any(|action| word.text.starts_with(action))
+    };
+    let folder = args
+        .first()
+        .is_some_and(|word| !word.open && !word.text.starts_with('-'));
+    run.piped && run.program() == "find" && folder && !args.iter().any(other)
+}
+
+/// Whether nothing that comes after these words makes a change of it: another verb or action is refused then.
+fn only_asks(program: &str, args: &[&str]) -> bool {
+    match program {
+        "systemctl" => only(args, UNIT_FLAGS, UNIT_VALUES)
+            .and_then(|left| left.first().copied())
+            .is_some_and(|verb| among("status show cat is-active is-enabled is-failed", verb)),
+        "pacman" => args.first().is_some_and(|arg| arg.starts_with("-Q")) && pacman(args),
+        "dpkg" => args.first().is_some_and(|arg| among("-S -s -L", arg)),
+        _ => false,
+    }
+}
+
+/// A word that only the shell learns can stand where an option takes it as its value.
+fn journal(words: &[Word], script: &Script) -> bool {
+    const UNSURE: &str = "\0";
+    let unsure = |word: &&Word| {
+        let glob = word.glob && word.text.starts_with(['*', '?', '[']);
+        glob || word.open && (word.text.starts_with('-') || !script.is_tame(word))
+    };
+    if !words.iter().any(|word| unsure(&word)) {
+        return true;
+    }
+    let named = |word: &Word| word.text.starts_with("--") && word.text.contains('=');
+    let whole = |word: &Word| !word.glob && script.is_single(word) && (named(word) || !word.text.starts_with('-'));
+    // Before a value that they may also go without, `-b` and `-n` leave another word alone.
+    let flags = "-a -b -e -f -k -l -m -n -q -r -x -N -0 -1 -2 -3 -4 -5 -6 -7 -8 -9 --all --boot --catalog --dmesg \
+        --follow --full --lines --list-boots --merge --no-full --no-hostname --no-pager --no-tail --pager-end --quiet \
+        --reverse --system --user --utc";
+    let valued = "-c -D -F -g -M -o -p -S -t -T -u -U --after-cursor --cursor --directory --facility --field --file \
+        --grep --identifier --machine --namespace --output --output-fields --priority --since --unit --until --user-unit";
+    let hidden = words.iter().map(|word| unsure(&word) && !named(word));
+    let args = words.iter().zip(hidden);
+    let args: Vec<_> = args
+        .map(|(word, hidden)| if hidden { UNSURE } else { word.text.as_str() })
+        .collect();
+    words.iter().filter(unsure).all(whole) && only(&args, flags, valued).is_some_and(|left| !left.contains(&UNSURE))
 }
 
 fn among(words: &str, word: &str) -> bool {
@@ -93,7 +173,14 @@ fn among(words: &str, word: &str) -> bool {
 
 /// What is left without the options, or `None` when one is not known here: it could make something else of the rest.
 fn only<'a>(args: &[&'a str], flags: &str, valued: &str) -> Option<Vec<&'a str>> {
-    let mut left = vec![];
+    parted(args, flags, valued).map(|(_, left)| left)
+}
+
+type Options<'a> = Vec<(String, &'a str)>;
+
+/// The options that take a value, and what is left.
+fn parted<'a>(args: &[&'a str], flags: &str, valued: &str) -> Option<(Options<'a>, Vec<&'a str>)> {
+    let (mut options, mut left) = (vec![], vec![]);
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         if arg == "--" {
@@ -101,19 +188,20 @@ fn only<'a>(args: &[&'a str], flags: &str, valued: &str) -> Option<Vec<&'a str>>
         } else if among(flags, arg) {
             continue;
         } else if among(valued, arg) {
-            args.next()?;
+            options.push((arg.to_owned(), *args.next()?));
         } else if arg.starts_with("--") {
-            let name = arg.split_once('=')?.0;
+            let (name, value) = arg.split_once('=')?;
             if !among(valued, name) && !among(flags, name) {
                 return None;
             }
+            options.push((name.to_owned(), value));
         } else if arg.len() > 1 && arg.starts_with('-') {
             for (at, letter) in arg.char_indices().skip(1) {
                 let option = format!("-{letter}");
                 if among(valued, option.as_str()) {
-                    if at + letter.len_utf8() == arg.len() {
-                        args.next()?;
-                    }
+                    let attached = &arg[at + letter.len_utf8()..];
+                    let value = if attached.is_empty() { *args.next()? } else { attached };
+                    options.push((option, value));
                     break;
                 }
                 if !among(flags, option.as_str()) {
@@ -124,7 +212,7 @@ fn only<'a>(args: &[&'a str], flags: &str, valued: &str) -> Option<Vec<&'a str>>
             left.push(arg);
         }
     }
-    Some(left)
+    Some((options, left))
 }
 
 /// Whether one of these options is there. A long one can be cut short.
@@ -140,7 +228,7 @@ fn has(args: &[&str], letters: &str, long: &str) -> bool {
 }
 
 /// Programs that look, as long as none of a few options is there.
-fn shows(program: &str, args: &[&str]) -> bool {
+fn shows<'a>(program: &str, args: &[&'a str]) -> bool {
     !match program {
         "sort" => has(args, "o", "output compress-program"),
         "file" => has(args, "C", "compile"),
@@ -158,17 +246,28 @@ fn shows(program: &str, args: &[&str]) -> bool {
                 smart-relinquish-var setup-keys update-catalog cursor-file";
             has(&args, "", changes)
         }
-        "dmesg" => has(args, "CcDEn", "clear read-clear console-on console-off console-level"),
+        "dmesg" => {
+            // The rest of a word after these is their value.
+            let option = |arg: &&'a str| match arg.find(['l', 'f', 's', 'F']) {
+                Some(at) if !arg.starts_with("--") => &arg[..at],
+                _ => *arg,
+            };
+            let args: Vec<_> = args.iter().map(option).collect();
+            has(&args, "CcDEn", "clear read-clear console-on console-off console-level")
+        }
         "ss" => has(args, "KD", "kill diag"),
         "nm" | "objdump" => has(args, "", "plugin"),
         "sensors" => has(args, "s", "set"),
         "yq" => has(args, "is", "inplace in-place split-exp"),
         "man" => has(args, "PHC", "pager html browser config-file"),
-        "inxi" => has(args, "U", "update output-file export"),
+        "inxi" => has(args, "U", "update output-file export debug"),
+        "pidstat" => has(args, "e", ""),
+        "jobs" => has(args, "x", ""),
         "pkgfile" => has(args, "u", "update"),
         "lsinitcpio" => has(args, "x", "extract"),
         "top" => !has(args, "b", ""),
         "pw-top" => !has(args, "b", "batch-mode"),
+        "systemd-cgtop" => !has(args, "b", "batch"),
         "sysmanctl" => {
             let first = args.iter().find(|arg| !arg.starts_with('-'));
             first.is_some_and(|word| among("agent first", word))
@@ -218,11 +317,76 @@ fn options(program: &str, args: &[&str]) -> bool {
         "efibootmgr" => alone("-v --verbose", ""),
         "ldconfig" => first == "-p" && args.len() == 1,
         "crontab" => first == "-l" && args.len() == 1,
+        "less" => only(args, "-R -S -N -F -X -n -i -I -M -E -e -r -s", "")
+            .is_some_and(|left| !left.iter().any(|word| word.starts_with('+'))),
+        "bat" => {
+            let flags = "-p -n -A -P --plain --number --show-all --no-pager";
+            let valued = "-l -r -H --language --line-range --style --color --paging --theme --wrap --decorations";
+            only(args, flags, valued).is_some_and(|left| left.first() != Some(&"cache"))
+        }
+        "ncdu" => at_most(1, "-x -q", ""),
+        "fuser" => only(args, "-v -m -a -u -4 -6", "-n").is_some(),
+        "lvs" | "vgs" | "pvs" => {
+            let flags = "-a -v --all --noheadings --nosuffix --segments";
+            only(args, flags, "-o -O -S --options --sort --units").is_some()
+        }
+        "mdadm" => among("--detail -D --examine -E", first) && only(&args[1..], "--scan --brief", "").is_some(),
+        "nvme" => {
+            let verbs = "list list-subsys smart-log error-log id-ctrl id-ns fw-log";
+            let left = only(args, "-v -H --verbose --human-readable", "-o --output-format");
+            left.is_some_and(|left| left.first().is_some_and(|verb| among(verbs, verb)))
+        }
+        "hdparm" => only(args, "-I -i -C -g -t -T", "").is_some(),
+        "tune2fs" => first == "-l" && args.len() == 2,
+        "dumpe2fs" => first == "-h" && args.len() == 2,
+        "mtr" => {
+            let flags = "-r -w -n -b -4 -6 -u -T --report --report-wide --no-dns";
+            has(args, "rw", "report") && at_most(1, flags, "-c -i -s -m -P --report-cycles --port")
+        }
+        "nc" | "ncat" | "netcat" => {
+            let sends = at_most(2, "-v -n -u -4 -6", "-w");
+            !sends && at_most(2, "-z -v -n -u -4 -6", "-w")
+        }
+        "gdbus" => first == "introspect",
+        "xprop" => only(args, "-root -notype", "-id -name -len").is_some(),
+        "xset" => matches!(args, ["q" | "-q"]),
+        "ssh-add" => matches!(args, ["-l" | "-L"]),
+        // With `-l` it shows how a key is told from others, and with `-F` whether a computer is known.
+        "ssh-keygen" => (first.starts_with("-l") || first == "-F") && alone("-l -v", "-f -E -F"),
+        "systemd-resolve" => matches!(args, ["--status" | "--statistics"]),
+        "fastfetch" => alone("--pipe", "--logo"),
+        "mkinitcpio" => matches!(args, ["-L" | "-M" | "--listhooks" | "--automods"]),
+        "getenforce" | "sestatus" | "aa-status" => args.is_empty(),
+        "ufw" => matches!(args, ["status"] | ["status", "verbose" | "numbered"]),
+        "firewall-cmd" => {
+            let shows = |arg: &str| {
+                let known = among(
+                    "--state --permanent --get-active-zones --get-default-zone --get-zones --get-services",
+                    arg,
+                );
+                known
+                    || ["--list-", "--query-", "--zone=", "--info-"]
+                        .iter()
+                        .any(|start| arg.starts_with(start))
+            };
+            !args.is_empty() && args.iter().all(|arg| shows(arg))
+        }
+        "nft" => only(args, "-a -n -s -j --handle --numeric --stateless --json", "")
+            .is_some_and(|left| left.first() == Some(&"list")),
+        "iptables" | "ip6tables" => {
+            has(args, "LS", "list list-rules")
+                && at_most(
+                    2,
+                    "-L -S -n -v -x --list --list-rules --numeric --verbose --exact --line-numbers",
+                    "-t --table",
+                )
+        }
+        "iptables-save" | "ip6tables-save" => alone("-c --counters", "-t --table"),
         "kill" => among("-0 -l", first),
         "set" => args.iter().all(|arg| {
             *arg == "pipefail" || arg.starts_with(['-', '+']) && arg[1..].chars().all(|c| "euxo".contains(c))
         }),
-        "stty" => args.len() < 2 && ["", "-a", "size", "speed"].contains(&first),
+        "stty" => args.is_empty() || args.len() == 1 && among("-a size speed", first),
         "checkupdates" | "iwconfig" => args.is_empty(),
         "ifconfig" => args.len() < 2,
         "arp" | "route" => alone("-a -n -e", ""),
@@ -255,18 +419,29 @@ fn options(program: &str, args: &[&str]) -> bool {
         "systemd-inhibit" => args.contains(&"--list") && alone("--list --no-pager --no-legend", ""),
         "systemd-tmpfiles" => first == "--cat-config",
         "xhost" => args.is_empty(),
-        "pacman-key" => among("-l -f --list-keys --list-sigs --finger", first),
-        "update-alternatives" | "alternatives" => among("--display --list --query --get-selections", first),
-        "mokutil" => among("--sb-state --list-enrolled", first),
-        "unzip" => among("-l -v -Z", first),
-        "gzip" | "xz" | "zstd" => {
-            among("-l -dc -cd --list", first) && !args[1..].iter().any(|arg| arg.starts_with('-'))
+        "pacman-key" => {
+            among("-l -f --list-keys --list-sigs --finger", first) && !args[1..].iter().any(|arg| arg.starts_with('-'))
         }
+        "update-alternatives" | "alternatives" => {
+            among("--display --list --query --get-selections", first)
+                && !args[1..].iter().any(|arg| arg.starts_with('-'))
+        }
+        "mokutil" => among("--sb-state --list-enrolled", first),
+        "unzip" => among("-l -v -Z -p", first),
+        "gzip" | "xz" | "zstd" | "gunzip" | "unxz" | "unzstd" | "bunzip2" | "zstdcat" => {
+            let unpacks = program.contains("un") && first == "-c";
+            (unpacks || program == "zstdcat" && !first.starts_with('-') || among("-l -dc -cd --list", first))
+                && !args[1..].iter().any(|arg| arg.starts_with('-'))
+        }
+        "wget" => wget(args),
         "7z" => first == "l",
         _ => false,
     }
 }
 
+const UNIT_FLAGS: &str = "--no-pager --failed --all -a -l --full --plain --no-legend --value --quiet -q --user --system \
+    --reverse --recursive -r --after --before --no-ask-password";
+const UNIT_VALUES: &str = "-n --lines -p -P --property -t --type --state -o --output";
 const SHARED: &str = "--no-pager --no-legend --all -a -l --full --json -j -q --quiet --user --system --value --list";
 
 /// Programs of which a word says what to show.
@@ -282,13 +457,10 @@ fn state(program: &str, args: &[&str]) -> bool {
     };
     match program {
         "systemctl" => {
-            let flags = "--no-pager --failed --all -a -l --full --plain --no-legend --value --quiet -q --user \
-                --system --reverse --recursive -r --after --before --no-ask-password";
-            let valued = "-n --lines -p -P --property -t --type --state -o --output";
             let verbs = "status show cat help is-active is-enabled is-failed is-system-running get-default \
                 list-units list-unit-files list-timers list-sockets list-paths list-jobs list-automounts \
                 list-dependencies";
-            or_none(verbs, flags, valued)
+            or_none(verbs, UNIT_FLAGS, UNIT_VALUES)
         }
         "coredumpctl" => {
             let flags = "-1 -r --reverse --no-pager --no-legend -q --all";
@@ -316,9 +488,13 @@ fn state(program: &str, args: &[&str]) -> bool {
         }
         "networkctl" => or_none("list status lldp label cat", SHARED, "-n --lines"),
         "resolvectl" => {
-            let set = args.len() > 1 && among("dns domain dnssec llmnr mdns default-route", args[0]);
-            let verbs = "status query statistics service dns domain dnssec llmnr mdns";
-            !set && or_none(verbs, SHARED, "-i --interface -t --type")
+            let (flags, valued) = (
+                format!("{SHARED} -4 -6"),
+                "-i --interface -t --type -p --protocol -c --class",
+            );
+            let sets = |left: &[&str]| left.len() > 2 && among("dns domain default-route llmnr mdns dnssec", left[0]);
+            let verbs = "status query statistics service dns domain default-route llmnr mdns dnssec";
+            !only(args, &flags, valued).is_some_and(|left| sets(&left)) && or_none(verbs, &flags, valued)
         }
         "busctl" => or_none("list status tree introspect get-property", SHARED, ""),
         "udisksctl" => verb("status info dump", "", "-b -d -p"),
@@ -364,8 +540,8 @@ fn state(program: &str, args: &[&str]) -> bool {
         "brightnessctl" => or_none("info i get g max m", "-m -l", "-d -c"),
         "rfkill" => or_none("list", "", ""),
         "udevadm" => verb(
-            "info",
-            "-a -r -x --attribute-walk --root --export",
+            "info monitor",
+            "-a -r -x -e --attribute-walk --root --export --export-db --udev --kernel --property",
             "-q -p -n --query --path --name",
         ),
         "nordvpn" => verb("status settings account countries groups cities version", "", ""),
@@ -398,9 +574,19 @@ fn state(program: &str, args: &[&str]) -> bool {
                 matches!(
                     left[..],
                     [
-                        "ps" | "images" | "logs" | "info" | "version" | "stats" | "top" | "port" | "diff" | "history",
+                        "ps" | "images"
+                            | "logs"
+                            | "info"
+                            | "version"
+                            | "stats"
+                            | "top"
+                            | "port"
+                            | "diff"
+                            | "history"
+                            | "inspect",
                         ..
-                    ] | ["image" | "container" | "network" | "volume" | "compose", "ls"]
+                    ] | ["image" | "container" | "network" | "volume", "inspect", ..]
+                        | ["image" | "container" | "network" | "volume" | "compose", "ls"]
                         | ["compose", "ps" | "logs", ..]
                         | ["system", "df"]
                 )
@@ -412,32 +598,24 @@ fn state(program: &str, args: &[&str]) -> bool {
 
 fn nmcli(args: &[&str]) -> bool {
     let flags = "-t -p --terse --pretty --active";
-    let valued = "-f -g -e -m -c --fields --get-values --mode --colors";
-    only(args, flags, valued).is_some_and(|left| {
+    let valued = "-f -g -e -m -c --fields --get-values --mode --colors --rescan";
+    only(args, flags, valued).is_some_and(|mut left| {
+        // Each of them can be cut short.
+        let objects = ["general", "networking", "radio", "connection", "device"];
+        if let Some(object) = left.first_mut()
+            && let Some(whole) = objects.iter().find(|whole| whole.starts_with(*object))
+        {
+            *object = whole;
+        }
         matches!(
             left[..],
-            [] | ["general"
-                | "g"
-                | "connection"
-                | "con"
-                | "c"
-                | "device"
-                | "dev"
-                | "d"
-                | "radio"
-                | "r"
-                | "networking"
-                | "n"]
-                | ["general" | "g", "status"]
-                | [
-                    "connection" | "con" | "c" | "device" | "dev" | "d",
-                    "show" | "status",
-                    ..
-                ]
-                | ["device" | "dev" | "d", "wifi"]
-                | ["device" | "dev" | "d", "wifi", "list", ..]
-                | ["radio" | "r", "wifi" | "wwan" | "all"]
-                | ["networking" | "n", "connectivity"]
+            [] | ["general" | "connection" | "device" | "radio" | "networking"]
+                | ["general", "status" | "permissions"]
+                | ["connection" | "device", "show" | "status", ..]
+                | ["device", "wifi"]
+                | ["device", "wifi", "list", ..]
+                | ["radio", "wifi" | "wwan" | "all"]
+                | ["networking", "connectivity"]
         )
     })
 }
@@ -450,16 +628,20 @@ fn packages(program: &str, args: &[&str]) -> bool {
             .is_some_and(|word| among(verbs, word))
     };
     match program {
+        "yay" if matches!(args, ["-Ps" | "-Pw"]) => true,
         "pacman" | "yay" | "paru" => pacman(args),
         "dpkg" => {
-            let shows = "-l -L -s -S -V --list --listfiles --status --search --verify";
+            let shows = "-l -L -s -S -V -c -I --list --listfiles --status --search --verify --get-selections";
             (among(shows, first) || among("--print-architecture --audit", first))
                 && !args[1..].iter().any(|arg| arg.starts_with('-'))
         }
         "apt" | "apt-get" | "apt-cache" => {
             let verbs = "list show search policy depends rdepends madison showpkg stats pkgnames";
             let flags = "-a -i -n --installed --upgradable --all-versions --names-only --manual-installed";
+            let steps = "upgrade dist-upgrade full-upgrade install remove purge autoremove check";
+            let tries = "-s --simulate --dry-run --just-print";
             verb(verbs, flags, "")
+                || args.iter().any(|arg| among(tries, arg)) && verb(steps, &format!("{tries} -y -q -qq"), "")
         }
         "apt-mark" => first.starts_with("show"),
         "dnf" | "dnf5" | "yum" => {
@@ -473,10 +655,19 @@ fn packages(program: &str, args: &[&str]) -> bool {
             verb(verbs, "-i -s -d -u --installed-only --details", "-r --repo")
         }
         "rpm" => {
-            let letters = |arg: &str| arg.starts_with('-') && arg[1..].chars().all(|c| "qailfpcdRv".contains(c));
+            let letters = |arg: &str| arg.starts_with('-') && arg[1..].chars().all(|c| "qailfpcdRvV".contains(c));
             let long = "--all --info --list --requires --provides --changelog --scripts --last --file \
-                --whatprovides --whatrequires --queryformat --qf --conflicts --query --state";
-            (first.starts_with("-q") || first == "--query")
+                --whatprovides --whatrequires --queryformat --qf --conflicts --query --state --verify";
+            let name = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if let ["-E" | "--eval", text] = args {
+                let text = text.trim_start_matches('%');
+                return name(
+                    text.strip_prefix('{')
+                        .and_then(|text| text.strip_suffix('}'))
+                        .unwrap_or(text),
+                );
+            }
+            (first.starts_with("-q") || among("--query -V -Va --verify", first))
                 && args.iter().all(|arg| {
                     let name = arg.split_once('=').map_or(*arg, |(name, _)| name);
                     !arg.contains("%(") && (!arg.starts_with('-') || letters(arg) || among(long, name))
@@ -551,7 +742,18 @@ fn ip(args: &[&str]) -> bool {
     let objects = "a ad addr address l link r ro route ru rule n neigh neighbor neighbour maddr maddress netns \
         tunnel nexthop stats";
     let shows = |verb: &&str| among("show list ls sh lst get", verb);
-    left.first().is_some_and(|object| among(objects, object)) && left.get(1).is_none_or(shows)
+    // After `link` it would be `set`.
+    let short = matches!(
+        left[..],
+        [
+            "a" | "ad" | "addr" | "address" | "r" | "ro" | "route" | "n" | "neigh",
+            "s",
+            ..
+        ]
+    );
+    short
+        || left == ["monitor"]
+        || left.first().is_some_and(|object| among(objects, object)) && left.get(1).is_none_or(shows)
 }
 
 fn tar(args: &[&str]) -> bool {
@@ -574,11 +776,7 @@ fn git(args: &[&str]) -> bool {
     let (what, args) = loop {
         match args {
             ["-C", _, rest @ ..] | ["--no-pager" | "-P" | "--no-optional-locks", rest @ ..] => args = rest,
-            ["-c", setting, rest @ ..]
-                if ["color.", "core.quotepath=", "safe.directory="]
-                    .iter()
-                    .any(|s| setting.starts_with(s)) =>
-            {
+            ["-c", setting, rest @ ..] if ["color.", "core.quotepath="].iter().any(|s| setting.starts_with(s)) => {
                 args = rest;
             }
             [what, rest @ ..] => break (*what, rest),
@@ -609,7 +807,12 @@ fn git(args: &[&str]) -> bool {
         "remote" => matches!(args, [] | ["-v" | "--verbose"] | ["show" | "get-url", ..]),
         "stash" => matches!(args, ["list" | "show", ..]),
         "worktree" | "submodule" | "notes" => matches!(args, ["list" | "status" | "show", ..]),
-        "reflog" => matches!(args, [] | ["show", ..]),
+        "reflog" => args.first() == Some(&"show") || args.iter().all(|arg| arg.starts_with('-')),
+        "ls-remote" => {
+            let flags = "-h -t -q --heads --branches --tags --refs --symref --get-url --exit-code";
+            let known = |from: &&str| !from.contains(':') || from.starts_with("https://");
+            only(args, flags, "--sort").is_some_and(|left| left.iter().all(known))
+        }
         "config" => {
             let asks = "--get --get-all --get-regexp --list -l";
             only(
@@ -631,26 +834,63 @@ fn git(args: &[&str]) -> bool {
 /// Only what fetches a page and prints it.
 fn curl(args: &[&str]) -> bool {
     let flags = "-s -S -f -L -I -i -v -4 -6 -k -g -N --silent --show-error --fail --location --head --include \
-        --verbose --compressed --no-progress-meter --globoff --retry-connrefused";
-    let valued = "-m -A -H -r -w -o --max-time --connect-timeout --user-agent --header --range --write-out \
-        --output --retry --retry-delay --retry-max-time --max-filesize";
-    let is_short = |arg: &str| arg.starts_with('-') && !arg.starts_with("--");
-    let to_file = args.windows(2).any(|two| {
-        let named = two[0] == "--output" || is_short(two[0]) && two[0].ends_with('o');
-        named && !among("/dev/null -", two[1])
-    });
-    let odd = |arg: &&str| {
-        let attached = is_short(arg) && arg.trim_end_matches('o').contains('o');
+        --verbose --compressed --no-progress-meter --globoff --retry-connrefused --insecure --ipv4 --ipv6 --http1.1 \
+        --http2 --http3";
+    let valued = "-m -A -H -r -w -o -D -X --max-time --connect-timeout --user-agent --header --range --write-out \
+        --output --dump-header --request --retry --retry-delay --retry-max-time --max-filesize --resolve --interface";
+    let harmless = |(option, value): &(String, &str)| match option.as_str() {
+        "-o" | "--output" | "-D" | "--dump-header" => among("/dev/null -", value),
+        "-X" | "--request" => among("GET HEAD", value),
         // It can be told there to write a file, or to take one in.
-        attached
-            || arg.starts_with("--output=")
-            || arg.contains("%output")
-            || arg.contains("=@")
-            || arg.starts_with('@')
+        _ => !value.starts_with('@') && !value.contains("%output"),
     };
-    let page = |to: &&str| to.starts_with("http://") || to.starts_with("https://");
-    let pages = only(args, flags, valued).is_some_and(|left| !left.is_empty() && left.iter().all(page));
-    pages && !to_file && !args.iter().any(odd)
+    parted(args, flags, valued)
+        .is_some_and(|(options, left)| options.iter().all(harmless) && !left.is_empty() && left.iter().all(is_page))
+}
+
+fn wget(args: &[&str]) -> bool {
+    let flags = "-q -S -v -nv -4 -6 --quiet --server-response --no-verbose --no-check-certificate";
+    let valued = "-O -T -t -U --output-document --timeout --tries --user-agent --header";
+    let keeps = parted(args, flags, valued).is_some();
+    parted(args, &format!("{flags} --spider"), valued).is_some_and(|(options, left)| {
+        let files = options
+            .iter()
+            .filter(|(option, _)| among("-O --output-document", option));
+        let files: Vec<_> = files.map(|(_, file)| *file).collect();
+        let printed = files.iter().all(|file| among("/dev/null -", file)) && !(keeps && files.is_empty());
+        printed && !left.is_empty() && left.iter().all(is_page)
+    })
+}
+
+/// Also without `http://`, which is added then: `example.org/a` or `localhost:8080`.
+fn is_page(to: &&str) -> bool {
+    let host = to.split(['/', '?']).next().unwrap_or(to);
+    let (name, port) = host.split_once(':').unwrap_or((host, "80"));
+    let named = name.contains('.') && !name.starts_with(['.', '-']) || name == "localhost";
+    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
+    to.starts_with("http://")
+        || to.starts_with("https://")
+        || named && plain && !to.contains("://") && port.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn openssl(args: &[&str]) -> bool {
+    let Some((first, rest)) = args.split_first() else {
+        return false;
+    };
+    match *first {
+        "version" => only(rest, "-a -v -d", "").is_some(),
+        "x509" => {
+            let flags = "-noout -text -subject -issuer -dates -startdate -enddate -serial -fingerprint -sha256 -sha1 \
+                -pubkey -purpose -hash";
+            only(rest, flags, "-in -inform -checkend -nameopt -ext").is_some_and(|left| left.is_empty())
+        }
+        "s_client" => {
+            let flags = "-showcerts -brief -quiet -status -no_ign_eof -tls1_2 -tls1_3";
+            let valued = "-connect -servername -CAfile -CApath -verify -alpn -starttls";
+            only(rest, flags, valued).is_some_and(|left| left.is_empty())
+        }
+        _ => false,
+    }
 }
 
 fn gh(args: &[&str]) -> bool {
@@ -684,15 +924,41 @@ fn awk(words: &[Word]) -> bool {
     text.is_some_and(|word| !word.open && awk_looks(&word.text))
 }
 
+/// The program without the texts in it, or `None` where a quote may stand in a pattern or a comment.
+fn without_texts(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut letters = text.chars();
+    while let Some(c) = letters.next() {
+        match c {
+            '/' | '#' => return None,
+            '"' => loop {
+                match letters.next()? {
+                    '"' => break,
+                    '\\' => _ = letters.next()?,
+                    '\n' => return None,
+                    _ => {}
+                }
+            },
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// It can start a program with `system` and `|`, write a file with `>`, and take in more code with `@`.
 fn awk_looks(text: &str) -> bool {
+    let bare = without_texts(text);
+    let text = bare.as_deref().unwrap_or(text);
     let calls = text.split("system").skip(1);
     let calls = calls.map(|after| after.trim_start_matches(|c: char| c.is_whitespace() || c == '\\'));
     let bars = text.replace("||", "");
-    let printed = bars.find("print").map_or("", |at| &bars[at..]);
+    let mut printed = bars.split("print").skip(1);
+    // The end of a block can also be a letter in a text or a pattern.
+    let end = |after: &str| if bare.is_some() { after.find(['}', ';']) } else { None };
+    let leads = |after: &str| after[..end(after).unwrap_or(after.len())].contains(['>', '|']);
     !calls.into_iter().any(|after| after.starts_with('('))
         && !text.contains('@')
-        && !printed.contains(['>', '|'])
+        && !printed.any(leads)
         && !bars.contains("|&")
         && !(bars.contains('|') && bars.contains("getline"))
 }
@@ -776,7 +1042,7 @@ impl Sed {
                         return false;
                     };
                     self.1 += 1;
-                    let whole = self.up_to(end, true) && self.up_to(end, false);
+                    let whole = self.up_to(end, command == 's') && self.up_to(end, false);
                     if command == 's' {
                         self.skip(|c| c.is_ascii_digit() || "gpiIMm".contains(c));
                     }
@@ -954,6 +1220,68 @@ mod tests {
             "tail -n +5 /var/log/Xorg.0.log | cut -c1-200",
             "gsettings get org.gnome.desktop.interface gtk-theme",
             "modinfo nvidia | head -3; lsmod | grep nvidia",
+            "journalctl --since \"$(date -d '5 min ago' '+%Y-%m-%d %H:%M')\"",
+            "journalctl --since $(date -d '5 min ago' +%Y-%m-%dT%H:%M)",
+            "since=$(date -d '1 hour ago' '+%F %T'); journalctl --since \"$since\"",
+            "journalctl -b --no-pager --since \"$(uptime -s)\"",
+            "journalctl -xeu \"$(systemctl --failed --no-legend --plain | head -1 | cut -d' ' -f1)\" -n 50",
+            "systemctl --failed --no-legend --plain | awk '{print $1}' | xargs -r systemctl status",
+            "for s in $(systemctl --failed --no-legend --plain | cut -d\" \" -f1); do journalctl -b -u $s; done",
+            "for s in $(systemctl --failed --no-legend --plain | cut -d\" \" -f1); do systemctl status \"$s\" --no-pager; done",
+            "which ls | xargs pacman -Qo",
+            "which ls | xargs dpkg -S",
+            "find . -name '*.log' | xargs file",
+            "pgrep foo | xargs -I% cat /proc/%/status",
+            "echo $(( ($(date +%s) - 5) / 60 ))",
+            "curl -s ifconfig.me",
+            "curl -I localhost:8080",
+            "curl -s localhost:$port/health",
+            "curl -X GET https://example.org",
+            "curl -sSf -o/dev/null https://example.org",
+            "wget -qO- https://example.org",
+            "wget -q --spider https://example.org",
+            "awk '{print $1 \" -> \" $2}' x",
+            "awk '{printf \"%s|%s\\n\", $1, $2}' x",
+            "awk '{print $1} $5>80 {print $6}' x",
+            "ip a s; ip addr s; ip r s",
+            "firewall-cmd --state; firewall-cmd --list-all",
+            "getenforce; sestatus; aa-status; ufw status",
+            "nft list ruleset; iptables -L -n",
+            "journalctl -b | less",
+            "less /var/log/pacman.log",
+            "bat /etc/fstab",
+            "ncdu /",
+            "fuser -v /dev/snd/*",
+            "lvs; vgs; pvs",
+            "mdadm --detail /dev/md0",
+            "nvme list; hdparm -I /dev/sda; tune2fs -l /dev/sda1",
+            "openssl x509 -in x.crt -noout -text",
+            "openssl s_client -connect example.org:443 </dev/null",
+            "echo | openssl s_client -connect example.org:443 2>/dev/null | openssl x509 -noout -dates",
+            "mtr -r example.org",
+            "nc -z example.org 22; nc -zv -w 2 example.org 22",
+            "gdbus introspect --session --dest x --object-path /",
+            "xprop -root; xset q",
+            "ssh -V; ssh-add -l; ssh-keygen -lf ~/.ssh/id_ed25519.pub",
+            "node -v; gcc -v; java -version; rustc -V",
+            "gunzip -c x.gz; unzip -p a.zip b",
+            "dpkg --get-selections; rpm -V x; rpm -E %fedora",
+            "apt-get -s upgrade; yay -Ps",
+            "nmcli conn show; nmcli device wifi list --rescan no; nmcli general permissions",
+            "udevadm info -e",
+            "dmesg -lerr,warn; dmesg --color=never",
+            "git reflog -5; git ls-remote origin",
+            "docker inspect web",
+            "mkinitcpio -L",
+            "systemd-cgtop -b -n1",
+            "fastfetch",
+            "sort *.txt; file *",
+            "ls >&/dev/null",
+            "echo x > /dev/stderr",
+            "resolvectl dns eth0",
+            "resolvectl dns --no-pager",
+            "resolvectl query -4 example.org",
+            "pidstat 1 1; jobs -l; hash -r",
         ] {
             assert!(looks(text), "{text}");
         }
@@ -1197,7 +1525,6 @@ mod tests {
             "sysmanctl --json first x",
             "watch rm x",
             "make --version x",
-            "less x",
             "vim x",
             "no-such-program",
             "[[ -a x ]] { rm x; }",
@@ -1274,6 +1601,111 @@ mod tests {
             "git log $(echo --output=x)",
             "git log --outp=x",
             "git -p log --output x",
+            "find ~/Downloads -name \"*.iso\" -exec ls -lh {} + -exec rm {} +",
+            "find . -name \"*.log\" -size +100M -exec ls -lh {} + -exec truncate -s 0 {} +",
+            "find . -name foo.txt -exec cat {} + -exec touch p {} +",
+            "find . -exec ls {} + -ok rm {} ';'",
+            "x=';'; find . -exec ls {} $x -exec rm {} +",
+            "echo ${ rm x; }",
+            "echo \"${ rm x; }\"",
+            "echo ${| rm x; }",
+            "cat <<E\n${ rm x; }\nE",
+            "echo ${	rm x; }",
+            "x='$(rm x)'; cat <<E\n${x@P}\nE",
+            "x='b[$(rm x)]'; cat <<E\n$[x]\nE",
+            "diff =(ls) =(rm x)",
+            "cat =(rm x)",
+            "x==(rm x)",
+            "echo ${x:-=(rm x)}",
+            "pidstat -e rm x",
+            "jobs -x rm x",
+            "hash -rp /tmp/evil ls; ls",
+            "hash ls=/tmp/evil; ls",
+            "fish --init-command='rm x' -c ls",
+            "fish -c ls -c 'rm x'",
+            "nu -c 'echo $\"(rm x)\"'",
+            "fish -c ls",
+            "resolvectl --no-pager dns eth0 1.1.1.1",
+            "resolvectl -i eth0 dns eth0 1.1.1.1",
+            "x='eth0 1.1.1.1'; resolvectl dns $x",
+            "curl https://example.org -oo",
+            "curl https://example.org -ooo",
+            "curl https://example.org -H@/etc/hostname",
+            "curl -sXPOST https://example.org",
+            "curl file:/etc/passwd",
+            "curl example.org/$(cat x)",
+            "curl -o x example.org",
+            "sed 'y/[/]/;w p\n#/' x",
+            "x='a[$(rm x)]'; b[x]=1",
+            "a='b[$(rm x)]'; echo $[a]",
+            "echo $(( $(cat x) ))",
+            "cat <<EOF\nEO\\\nF\nrm x\nEOF",
+            "inxi --debug 22",
+            "git -c safe.directory='*' -C /tmp/x status",
+            "journalctl -u -u $(echo --rotate)",
+            "journalctl -n $(echo --rotate)",
+            "s=$(cat x); journalctl -u $s",
+            "journalctl \"$(cat x)\"",
+            "ls | xargs journalctl -u",
+            "for s in \"$(cat x)\"; do journalctl -u $s; done",
+            "x='+%n--rotate'; journalctl $(date +%F$x)",
+            "journalctl $(date +%F%n--rotate)",
+            "journalctl $(readlink -f 'x --rotate')",
+            "ls | xargs systemctl",
+            "systemctl $(cat x) status",
+            "ls | xargs pacman",
+            "echo -C | xargs file",
+            "ls | xargs rpm -qf",
+            "ls | xargs -I% sh -c 'rm %'",
+            "ls | xargs -I% %",
+            "x='a b'; uniq $x",
+            "x='a=1'; sysctl $x",
+            "x=sane; stty $x",
+            "x='+!rm y'; less $x",
+            "less -o x y",
+            "less +!x y",
+            "bat --pager=./x y",
+            "fuser -k 80/tcp",
+            "mdadm --detail /dev/md0 --stop",
+            "hdparm -Y /dev/sda",
+            "openssl x509 -in x -out y",
+            "cat x | openssl s_client -connect example.org:443",
+            "openssl s_client -connect example.org:443 < x",
+            "nc example.org 22",
+            "nc -w -z example.org 22",
+            "ssh-keygen -f x",
+            "ssh-keygen -f -l",
+            "ssh-keygen -R x",
+            "make version",
+            "tmux -v",
+            "rpm -E \"%(rm x)\"",
+            "rpm -E '%{lua:x}'",
+            "apt-get upgrade",
+            "apt-get -s -o x=y upgrade",
+            "nmcli n off",
+            "nmcli general hostname x",
+            "git reflog expire --all",
+            "git ls-remote 'ext::sh -c x'",
+            "git ls-remote --upload-pack=./x y",
+            "wget https://example.org",
+            "wget -qO x https://example.org",
+            "wget -U --spider https://example.org",
+            "wget -q --spider -i x",
+            "firewall-cmd --add-port=1/tcp",
+            "ufw enable",
+            "nft flush ruleset",
+            "iptables -L -Z",
+            "iptables -F",
+            "ip link s lo down",
+            "dmesg -lerr -C",
+            "dmesg -Clerr",
+            "awk '{print > \"a b\"}' y",
+            "awk '{print \"a\" > $1}' y",
+            "awk '{ # \"\nprint > \"x\" }' y",
+            "awk '/\"/{print > \"x\"}' y",
+            "awk 'BEGIN{print \"}\" > \"x\"}'",
+            "fastfetch --gen-config",
+            "pacman-key -l --init",
         ] {
             assert!(!looks(text), "{text}");
         }
