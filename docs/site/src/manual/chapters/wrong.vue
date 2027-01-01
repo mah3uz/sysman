@@ -95,13 +95,13 @@ import Topic from '../Topic.vue'
 
   <Topic id="conversations">
     <p>
-      The sidebar of Ask lists your past conversations. Open one to read it, ask again or go on with it. You can search,
-      rename and delete them.
+      The sidebar of Ask lists your past conversations, and you can fold it away. Open one to read it, ask again or go on
+      with it. You can search, rename, delete and pin them.
     </p>
     <p>
       Kept are your questions, the answers and the lines of the log they show. Of what a command printed, only the first line
       is kept. Passwords are taken out as far as sysman recognises them. A conversation goes by itself 30 days after its last
-      question. To keep none, turn off <b>Keep conversations</b> in Settings, Storage.
+      question, unless you pinned it. To keep none, turn off <b>Keep conversations</b> in Settings, Storage.
     </p>
   </Topic>
 </template>

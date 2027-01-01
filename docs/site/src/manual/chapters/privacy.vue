@@ -6,7 +6,7 @@ const kept = [
   ['Which program connected where', 'history.db', '7 days'],
   ['Which programs started', 'history.db', 'Each one 24 hours, how often each ran 7 days'],
   ['The last readings before a crash', 'log/samples.ring', 'About a day or two; always 64 MB'],
-  ['Conversations in Ask', 'asks/', '30 days after the last question'],
+  ['Conversations in Ask', 'asks/', '30 days after the last question; pinned ones until you delete or unpin them'],
   ['Cases', 'cases/', 'Until you delete them'],
   ['Marks', 'marks.json', 'The last 50'],
   ['Runs of Run and Measure', 'measured.jsonl', 'The last 300'],

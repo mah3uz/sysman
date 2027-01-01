@@ -15,6 +15,10 @@ sudo systemctl disable --now sysman-helper  # only if you turned it on" />
   <CodeBlock label="Arch Linux" code="sudo pacman -Rns sysman  # or sysman-bin" />
   <CodeBlock label="Debian and Ubuntu" code="sudo apt remove sysman" />
   <CodeBlock label="The install script" code="curl -fsSL https://sysman.asmechanics.com/install.sh | sh -s -- --uninstall" />
+  <p>
+    On NixOS, skip the step above that stops the services. Take the <code>services.sysman</code> lines and the flake out of your
+    configuration, and rebuild.
+  </p>
   <ol class="do" style="counter-reset: step 3">
     <li>Your history, cases, conversations and settings are still there. To delete them too, for good:</li>
   </ol>

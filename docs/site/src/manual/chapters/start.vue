@@ -11,14 +11,15 @@ import Topic from '../Topic.vue'
     <p>This line works on most distributions. It downloads sysman, checks the download and asks for your password to install it:</p>
     <CodeBlock code="curl -fsSL https://sysman.asmechanics.com/install.sh | sh" />
     <p>
-      Arch Linux, Debian and Ubuntu have packages of their own. <a href="/#install">Install</a> has the commands for each.
+      Arch Linux, Debian and Ubuntu have packages of their own, and NixOS has a flake. <a href="/#install">Install</a> has the commands for each.
     </p>
   </Topic>
 
   <Topic id="collector">
     <p>
       The collector is the part of sysman that keeps watch and records, also while the app is closed. The line above has
-      started it for you. If you installed a package, start it once yourself. From then on it starts when you sign in.
+      started it for you. If you installed a package, start it once yourself. From then on it starts when you sign in. On NixOS
+      the module does this for you.
     </p>
     <CodeBlock code="systemctl --user enable --now sysmand" />
     <p>It runs as you and needs no administrator rights.</p>

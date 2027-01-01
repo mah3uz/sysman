@@ -28,6 +28,9 @@ import Topic from '../Topic.vue'
     <CodeBlock code="sudo systemctl enable --now sysman-helper   # on
 sudo systemctl disable --now sysman-helper  # off" />
     <p>
+      On NixOS, set <code>services.sysman.helper.enable = true;</code> in your configuration instead, and rebuild.
+    </p>
+    <p>
       Only administrators can read from it: the group <code>wheel</code>, or <code>sudo</code> on Debian and Ubuntu. If you are
       not in that group, Settings, <b>Access</b> says so and shows the command that adds you. Sign out and in again after that.
     </p>
